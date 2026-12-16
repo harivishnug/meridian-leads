@@ -1,0 +1,10 @@
+node_modules
+dist
+data
+.env
+*.log
+*service-account*.json
+*-firebase-adminsdk-*.json
+agency-site/
+.DS_Store
+.claude/

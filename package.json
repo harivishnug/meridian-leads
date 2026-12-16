@@ -1,0 +1,41 @@
+{
+  "name": "meridian-lead-intelligence",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "International business lead discovery, website intelligence and prospecting CRM",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c green,blue \"API_PORT=8787 node --watch-path=server --watch-path=shared server/index.js\" \"vite\"",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server/index.js",
+    "test": "NODE_ENV=test REQUIRE_LOGIN=true ALLOW_PRIVATE_HOSTS=true node --test --test-reporter=spec \"server/tests/*.test.js\"",
+    "migrate": "node scripts/migrate-sqlite-to-firestore.js"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.2",
+    "@fontsource-variable/source-sans-3": "^5.3.2",
+    "cheerio": "^1.2.0",
+    "compression": "^1.8.2",
+    "country-state-city": "^3.2.1",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "firebase": "^13.5.1",
+    "firebase-admin": "^14.7.0",
+    "helmet": "^9.0.0",
+    "libphonenumber-js": "^1.13.18",
+    "lucide-react": "^1.92.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "better-sqlite3": "^13.2.0",
+    "concurrently": "^10.1.0",
+    "vite": "^8.4.3"
+  }
+}
