@@ -2,10 +2,8 @@
 // others, released monthly under CDLA-Permissive-2.0). It is published as Parquet files on public
 // cloud storage, so there is no account, no key, no card and no shared server to be "at capacity".
 // Queried in-process with DuckDB, which reads only the parts of the files that match a bounding box.
-import fs from 'node:fs';
-import path from 'node:path';
-import { DATA_DIR } from '../config.js';
 import { ProviderError } from '../http.js';
+import { query as duckQuery, sqlStr } from '../duck.js';
 import { selectedSubs } from '../../shared/taxonomy.js';
 import { boxAround, haversineKm, socialFromUrl } from '../normalize.js';
 
@@ -76,7 +74,7 @@ const NAMES = {
 };
 export const CATEGORY_MAP = CATS;
 
-const sqlStr = (v) => `'${String(v).replace(/'/g, "''")}'`;
+const query = (sql, signal) => duckQuery(sql, signal, 'the Overture Maps files');
 const likeEsc = (v) => String(v).replace(/[\\%_]/g, (m) => `\\${m}`);
 const prettyCat = (t) => (t ? t.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : null);
 
@@ -91,50 +89,6 @@ export async function latestRelease() {
     if (found.length) releaseCache = { value: found[found.length - 1], at: Date.now() };
   } catch { /* offline listing: fall back below */ }
   return releaseCache.value || FALLBACK_RELEASE;
-}
-
-// ---- DuckDB (one shared in-process connection, one query at a time) ----
-let connPromise = null;
-let chain = Promise.resolve();
-async function connect() {
-  if (!connPromise) {
-    connPromise = (async () => {
-      let duck;
-      try { duck = await import('@duckdb/node-api'); } catch (err) { connPromise = null; throw new ProviderError(`The DuckDB engine could not be loaded (${err.message}). Run "npm install" again.`, { code: 'engine_missing' }); }
-      const instance = await duck.DuckDBInstance.create(':memory:');
-      const conn = await instance.connect();
-      const extDir = path.join(DATA_DIR, 'duckdb');
-      fs.mkdirSync(extDir, { recursive: true });
-      await conn.run(`SET extension_directory=${sqlStr(extDir)}`);
-      await conn.run("SET memory_limit='1500MB'; SET threads=4;");
-      try { await conn.run('LOAD httpfs'); } catch { await conn.run('INSTALL httpfs'); await conn.run('LOAD httpfs'); }
-      await conn.run("SET s3_region='us-west-2'; SET s3_url_style='path';");
-      const proxy = (process.env.https_proxy || process.env.HTTPS_PROXY || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
-      if (proxy) await conn.run(`SET http_proxy=${sqlStr(proxy)}`);
-      return conn;
-    })().catch((err) => { connPromise = null; throw err; });
-  }
-  return connPromise;
-}
-async function query(sql, signal) {
-  const run = async () => {
-    if (signal?.aborted) throw new ProviderError('Cancelled', { code: 'cancelled' });
-    const conn = await connect();
-    const onAbort = () => { try { conn.interrupt(); } catch { /* nothing running */ } };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      const reader = await conn.runAndReadAll(sql);
-      return reader.getRowObjectsJson();
-    } catch (err) {
-      if (signal?.aborted) throw new ProviderError('Cancelled', { code: 'cancelled' });
-      const msg = String(err.message || err);
-      if (/HTTP|IO Error|Could not (establish|resolve)|Connection|timeout|S3|curl/i.test(msg)) throw new ProviderError(`Could not read the Overture Maps files (${msg.split('\n')[0].slice(0, 160)}). Check your internet connection and try again.`, { code: 'network', retryable: true });
-      throw new ProviderError(`Overture query failed: ${msg.split('\n')[0].slice(0, 200)}`, { code: 'overture_error' });
-    } finally { signal?.removeEventListener('abort', onAbort); }
-  };
-  const p = chain.then(run, run);
-  chain = p.catch(() => {});
-  return p;
 }
 
 // ---- SQL ----

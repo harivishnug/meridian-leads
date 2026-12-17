@@ -5,7 +5,9 @@ import { industryFit } from '../shared/taxonomy.js';
 const clamp = (v) => Math.max(0, Math.min(1, v));
 // Lower-case a sentence start for use mid-sentence, leaving proper nouns and acronyms alone.
 const lc = (s) => (/^(Facebook|Instagram|LinkedIn|YouTube|TikTok|X |Pinterest|Google|OpenStreetMap|[A-Z]{2,})/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
-const SOURCE = { google_places: 'Google', osm: 'OpenStreetMap' };
+const SOURCE = { google_places: 'Google', osm: 'OpenStreetMap', overture: 'Overture Maps', serpapi: 'Google', serper: 'Google' };
+// Where a rating came from, as it should read in a sentence.
+const RATING_FROM = { google_places: 'Google', serpapi: 'Google', serper: 'Google', website: 'self-published' };
 
 /** Signals that a business has been around for a while. Each is tied to observed data. */
 export function establishedSignals(b, analysis) {
@@ -29,7 +31,10 @@ export function scoreLead(b, weights = DEFAULT_WEIGHTS) {
   const cond = b.site_condition;
   const social = b.social || {};
   const platforms = Object.keys(social);
-  const src = SOURCE[b.provider] || 'source';
+  const provided = b.rating != null || b.review_count != null;
+  const ratingFrom = b.rating_source || (provided ? b.provider : null);
+  const selfPublished = ratingFrom === 'website';
+  const src = provided ? RATING_FROM[ratingFrom] || 'source' : SOURCE[b.provider] || 'This source';
   const positives = [], cautions = [];
   const dims = {};
   const established = establishedSignals(b, a);
@@ -77,17 +82,21 @@ export function scoreLead(b, weights = DEFAULT_WEIGHTS) {
   {
     let v, notes = [];
     if (b.rating == null && b.review_count == null) { v = 0.5; notes.push(`${src} does not provide ratings, so reputation is scored as neutral`); }
-    else if (!b.review_count) { v = 0.15; notes.push(`No ${src} reviews yet`); cautions.push('No reviews yet'); }
+    else if (b.review_count === 0) { v = 0.15; notes.push(`No ${src} reviews yet`); cautions.push('No reviews yet'); }
     else {
-      const countF = Math.min(1, Math.log10(b.review_count + 1) / Math.log10(151));
+      const n = b.review_count; // null when a rating is published without a count
+      const countF = n == null ? 0.5 : Math.min(1, Math.log10(n + 1) / Math.log10(151));
       const r = b.rating || 0;
       const ratingF = r >= 4.5 ? 1 : r >= 4 ? 0.85 : r >= 3.5 ? 0.6 : r >= 3 ? 0.35 : 0.15;
       v = 0.6 * countF + 0.4 * ratingF;
-      notes.push(`${b.review_count} ${src} review${b.review_count === 1 ? '' : 's'}`, `${r.toFixed(1)}-star rating`);
-      if (b.review_count >= 20) positives.push(`${b.review_count} ${src} reviews`);
+      const what = selfPublished ? 'reviews shown on its own website' : `${src} reviews`;
+      if (n != null) notes.push(`${n} ${n === 1 ? what.replace('reviews', 'review') : what}`);
+      notes.push(`${r.toFixed(1)}-star rating`);
+      if (selfPublished) { v *= 0.85; notes.push('This rating is the business’s own claim from its website and was not independently checked'); }
+      if (n != null && n >= 20) positives.push(`${n} ${what}`);
       if (r >= 4.3) positives.push(`${r.toFixed(1)}-star rating`);
       if (r < 3.5) cautions.push(`Low rating (${r.toFixed(1)}★)`);
-      if (b.review_count < 5) cautions.push('Very few reviews');
+      if (n != null && n < 5) cautions.push('Very few reviews');
     }
     dims.reputation = { value: clamp(v), notes };
   }

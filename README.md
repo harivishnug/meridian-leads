@@ -128,6 +128,11 @@ provider can be added without touching the pipeline.
 |---|---|---|---|
 | **Google Places API (New)** | Yes, your own | Name, address, phone, website, rating, review count, opening status, optional review excerpts | 60 results per query. Meridian runs one query per area and search phrase and can split an area into 9 cells ("deep coverage"). Billed by Google. |
 | **Overture Maps** (default) | No | Name, address, phone, website, email, social links, brand, open/closed status | Open dataset of about 70 million places, queried in-process with DuckDB, so no shared server can be busy. No ratings or reviews. Strongest in the US and Europe. A city search takes 15 to 60 seconds. The first search downloads a small DuckDB extension. |
+| **Business websites** (built in) | No | Social profiles (links and schema.org `sameAs`), a rating the business publishes about itself, links to its Google, Yelp, BBB and other review profiles | Free and unlimited. In a 240-business test, 25% had an Instagram link and 4% a published rating. A published rating is the business's own claim and is labelled as such. |
+| **Foursquare open places** (on by default) | No | Instagram, X and Facebook handles and emails, matched to found businesses by phone or name and location | Public December 2024 snapshot. Only about 1% of places carry an Instagram handle. City, postal-code and custom areas only. |
+| **Google Maps via SerpApi** (optional) | Free key, no card | Google rating, review count, phone, website; newest reviews on demand; web lookups | 250 searches a month free, 20 businesses per search. Not an official Google API (see below). |
+| **Google Maps via Serper** (optional) | Free key, no card | Same data as SerpApi | 2,500 credits once, about 3 per Maps search. Not an official Google API. |
+| **Tavily web search** (optional) | Free key, no card | Looks up the Instagram profile of leads that do not link to one | 1,000 lookups a month free. Only clear name matches are accepted, and they are labelled "found by web search". |
 | **OpenStreetMap (Overpass)** | No | Name, address, phone, website, email, some social links, brand | No ratings or reviews, so those filters are skipped and reputation is scored as neutral. Coverage varies a lot by country and trade. Public servers are sometimes at capacity; searches retry and can be resumed. |
 | **PageSpeed Insights** (optional) | Optional | Measured mobile performance for each analyzed website | Adds 10 to 30 seconds per website. |
 | **Website analyzer** (built in) | No | The findings described below | Fetches the homepage, at most one contact page, and up to 8 internal links per site. |
@@ -141,6 +146,24 @@ provider can be added without touching the pipeline.
 5. In Meridian, open **Data sources**, paste the key, and choose **Save and test**.
 
 Google gives 1,000 free requests a month for the fields Meridian needs (phone, website, rating), then bills about $35 per 1,000. The monthly budget under **Usage and budgets** defaults to 1,000, so searches stop before any charge. Raise it only if you accept paying.
+
+### Ratings, reviews and Instagram without a card
+
+Google's own API needs a billing account, and no official free API offers ratings (Yelp is trial-only, Foursquare
+charges for ratings, Google's Custom Search API is closed to new users). What Meridian does instead:
+
+1. **Reads each business's website** for a published rating and for social profiles. Always on.
+2. **Matches Foursquare open data** for social handles. On by default.
+3. **Optionally merges Google ratings** from SerpApi or Serper. When either key is set, a search on Overture runs
+   the same areas and phrases through it first, and businesses found by both are merged (by phone, or name and
+   location). Review filters then apply; a business with no rating found does not match them.
+4. **Optionally looks up missing Instagram profiles** by web search (Tavily, Serper or SerpApi), best-scoring
+   leads first, up to a limit you set. A business is not looked up again for 30 days.
+5. **Fetches the newest Google reviews on demand** from a lead's page (1 to 2 requests).
+
+SerpApi and Serper are not official Google APIs. They collect Google's public results on their own
+infrastructure, which Google's terms do not allow. Meridian only calls their APIs, and they stay off until
+you add a key. Whether to use them is your call. Every source has a monthly budget under **Usage and budgets**.
 
 ## What is measured and what is inferred
 
@@ -203,6 +226,8 @@ scripts/          One-time SQLite → Firestore migration
 ```
 
 ## Tests
+
+Tests never read `.env` and always use the in-memory store, so `npm test` cannot touch your Firestore database.
 
 ```bash
 npm test

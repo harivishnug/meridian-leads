@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import { AUDIT_USER_AGENT } from './config.js';
 import { assertPublicUrl, pool, ProviderError } from './http.js';
 import { normalizeUrl, socialFromUrl, cleanEmail } from './normalize.js';
+import { readStructuredData, reviewLinkFrom, REVIEW_SITE_LABELS } from './sitedata.js';
 
 const MAX_BYTES = 1_500_000;
 const HEADERS = { 'User-Agent': AUDIT_USER_AGENT, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'en,*;q=0.5' };
@@ -256,6 +257,7 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
   const links = $('a[href]').toArray().map((el) => ({ href: ($(el).attr('href') || '').trim(), text: $(el).text().replace(/\s+/g, ' ').trim() || $(el).find('img').attr('alt') || $(el).attr('aria-label') || $(el).attr('title') || '' }));
   const internal = new Map();
   const social = {};
+  const reviewLinks = {};
   const emails = new Set();
   let telLink = null;
   for (const l of links) {
@@ -265,11 +267,20 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
     let u; try { u = new URL(l.href, page.finalUrl); } catch { continue; }
     const s = socialFromUrl(u.href);
     if (s) { if (!social[s.platform]) social[s.platform] = s.url; continue; }
+    const rl = reviewLinkFrom(u.href);
+    if (rl) { if (!reviewLinks[rl.site]) reviewLinks[rl.site] = rl.url; continue; }
     if (u.hostname.replace(/^www\./, '') === siteDomain && /^https?:$/.test(u.protocol)) {
       u.hash = '';
       const key = u.pathname.replace(/\/+$/, '') + u.search;
       if (key && key !== final.pathname.replace(/\/+$/, '') && !internal.has(key)) internal.set(key, { url: u.href, text: l.text });
     }
+  }
+  const structured = readStructuredData($);
+  for (const href of structured.sameAs) {
+    const s = socialFromUrl(href);
+    if (s) { if (!social[s.platform]) social[s.platform] = s.url; continue; }
+    const rl = reviewLinkFrom(href);
+    if (rl && !reviewLinks[rl.site]) reviewLinks[rl.site] = rl.url;
   }
   for (const m of text.matchAll(/[a-z0-9._%+-]{2,40}@[a-z0-9.-]{2,60}\.[a-z]{2,10}/gi)) { const e = cleanEmail(m[0]); if (e && emails.size < 6) emails.add(e); }
   const emailList = [...emails].sort((a, b) => Number(b.endsWith(siteDomain)) - Number(a.endsWith(siteDomain))).slice(0, 3);
@@ -295,7 +306,13 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
         const $c = cheerio.load(cp.html);
         form = detectForm($c); formWhere = `contact page (${new URL(contactLink.url).pathname})`;
         $c('a[href^="mailto:"]').each((_, el) => { const e = cleanEmail($c(el).attr('href')); if (e && !emailList.includes(e) && emailList.length < 3) emailList.push(e); });
-        $c('a[href]').each((_, el) => { const s = socialFromUrl($c(el).attr('href')); if (s && !social[s.platform]) social[s.platform] = s.url; });
+        $c('a[href]').each((_, el) => {
+          const href = $c(el).attr('href');
+          const s = socialFromUrl(href);
+          if (s) { if (!social[s.platform]) social[s.platform] = s.url; return; }
+          const rl = reviewLinkFrom(href);
+          if (rl && !reviewLinks[rl.site]) reviewLinks[rl.site] = rl.url;
+        });
       }
     } catch { /* contact page unavailable: treated as no form found */ }
   }
@@ -322,6 +339,16 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
   if (outdated) visual.push('dated markup overall');
   const poorVisual = visual.length >= 3;
   add('visual', 'Visual presentation', poorVisual ? 'bad' : visual.length ? 'warn' : 'good', 'heuristic', visual.length ? `${poorVisual ? 'Likely poor' : 'Minor gaps'}: ${visual.join('; ')}` : `Styled page with ${imgs} image${imgs === 1 ? '' : 's'} and ${sheets} stylesheet${sheets === 1 ? '' : 's'}. Inferred from markup, not from a rendered screenshot.`);
+
+  // ---- reputation published on the site (measured) ----
+  const published = structured.rating;
+  const reviewSites = Object.keys(reviewLinks).map((k) => REVIEW_SITE_LABELS[k]);
+  if (published || reviewSites.length) {
+    add('reputation', 'Reviews shown on the site', 'good', 'measured', [
+      published ? `Page markup states a ${published.value}-star rating${published.count != null ? ` from ${published.count} reviews` : ''} (the business’s own claim)` : null,
+      reviewSites.length ? `links to its ${reviewSites.join(', ')} profile${reviewSites.length > 1 ? 's' : ''}` : null,
+    ].filter(Boolean).join('; '));
+  }
 
   // ---- SEO basics (measured) ----
   const seoIssues = [];
@@ -395,7 +422,7 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
       ssl: https ? 'Enabled' : 'Missing',
       performance: { fast: 'Fast', average: 'Average', slow: 'Needs improvement' }[performanceBand],
     },
-    extracted: { title: title.slice(0, 200), description: description.slice(0, 300), platform, emails: emailList, social, hasContactForm: Boolean(form), hasPhone, copyrightYear, copyrightSince, internalPages: internal.size },
+    extracted: { title: title.slice(0, 200), description: description.slice(0, 300), platform, emails: emailList, social, reviewLinks, rating: published, hasContactForm: Boolean(form), hasPhone, copyrightYear, copyrightSince, internalPages: internal.size },
     weaknesses, recommendations,
   };
 }

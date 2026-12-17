@@ -12,7 +12,7 @@ const PORT = 20000 + Math.floor(Math.random() * 20000);
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meridian-nologin-'));
-  const env = { ...process.env, DATA_DIR: dir, API_PORT: String(PORT), NODE_ENV: 'development', STORE: 'memory' };
+  const env = { ...process.env, DATA_DIR: dir, API_PORT: String(PORT), NODE_ENV: 'development', STORE: 'memory', MERIDIAN_NO_DOTENV: '1' };
   delete env.REQUIRE_LOGIN; delete env.HOST;
   child = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'index.js')], { env, stdio: 'ignore' });
   base = `http://127.0.0.1:${PORT}/api`;

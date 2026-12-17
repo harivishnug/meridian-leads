@@ -81,6 +81,7 @@ api.get('/businesses/:id', h(async (req, res) => {
   res.json({ business, lead, outreach: generateOutreach(business, (await getSettings(req.user.id)).sender) });
 }));
 api.post('/businesses/:id/analyze', h(async (req, res) => { await pipeline.reanalyze(req.user.id, req.params.id); res.json({ ok: true }); }));
+api.post('/businesses/:id/reviews', h(async (req, res) => res.json(await pipeline.fetchReviews(req.user.id, req.params.id))));
 api.post('/businesses/tags', h(async (req, res) => res.json({ updated: await setTags(req.user.id, ids(req.body?.ids), { add: req.body?.add || [], remove: req.body?.remove || [] }) })));
 
 // ---------- leads / CRM ----------

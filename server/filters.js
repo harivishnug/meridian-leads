@@ -24,6 +24,30 @@ export function ignoredFilters(c, caps) {
   return out;
 }
 
+/**
+ * Review and rating filters. Returns a reason when the business fails, otherwise null.
+ * `unknownFails`: a business with no rating data at all does not match (used when ratings come from enrichment).
+ */
+function reviewVerdict(b, c, ctx, unknownFails) {
+  const r = c.reviews;
+  const active = r.noReviews || r.minCount != null || r.maxCount != null || r.minRating != null || r.maxRating != null || r.recentMonths || r.growing;
+  if (!active) return null;
+  if (unknownFails && b.review_count == null && b.rating == null) return 'No rating data was found for this business';
+  const n = b.review_count ?? 0;
+  if (r.noReviews && n > 0) return 'Has reviews';
+  if (r.minCount != null && n < r.minCount) return `Fewer than ${r.minCount} reviews (${n})`;
+  if (r.maxCount != null && n > r.maxCount) return `More than ${r.maxCount} reviews (${n})`;
+  if (r.minRating != null && (b.rating == null || b.rating < r.minRating)) return `Rating below ${r.minRating} (${b.rating ?? 'none'})`;
+  if (r.maxRating != null && (b.rating == null || b.rating > r.maxRating)) return `Rating above ${r.maxRating} (${b.rating ?? 'none'})`;
+  if (r.recentMonths) {
+    const latest = Date.parse(b.latest_review_at || '');
+    if (!latest) return 'No dated reviews available to confirm recent activity';
+    if (Date.now() - latest > r.recentMonths * 30.4 * 864e5) return `No review in the last ${r.recentMonths} months`;
+  }
+  if (r.growing && !ctx.reviewGrowth) return 'No earlier snapshot shows review growth';
+  return null;
+}
+
 export function stage1(b, c, caps, ctx = {}) {
   if (!b.name) return fail('Listing has no name');
   const hay = `${b.name} ${b.category || ''}`;
@@ -39,20 +63,9 @@ export function stage1(b, c, caps, ctx = {}) {
 
   if (c.options.onlyNew && ctx.isNew === false) return fail('Already found in an earlier search');
 
-  if (caps.ratings) {
-    const r = c.reviews, n = b.review_count ?? 0;
-    if (r.noReviews && n > 0) return fail('Has reviews');
-    if (r.minCount != null && n < r.minCount) return fail(`Fewer than ${r.minCount} reviews (${n})`);
-    if (r.maxCount != null && n > r.maxCount) return fail(`More than ${r.maxCount} reviews (${n})`);
-    if (r.minRating != null && (b.rating == null || b.rating < r.minRating)) return fail(`Rating below ${r.minRating} (${b.rating ?? 'none'})`);
-    if (r.maxRating != null && (b.rating == null || b.rating > r.maxRating)) return fail(`Rating above ${r.maxRating} (${b.rating ?? 'none'})`);
-    if (r.recentMonths) {
-      const latest = Date.parse(b.latest_review_at || '');
-      if (!latest) return fail('No dated reviews available to confirm recent activity');
-      if (Date.now() - latest > r.recentMonths * 30.4 * 864e5) return fail(`No review in the last ${r.recentMonths} months`);
-    }
-    if (r.growing && !ctx.reviewGrowth) return fail('No earlier snapshot shows review growth');
-  }
+  // Sources with their own ratings are filtered here. When ratings are added later by enrichment
+  // (caps.ratings === 'late'), the same check runs in stage 2, once the rating is known.
+  if (caps.ratings === true) { const why = reviewVerdict(b, c, ctx, false); if (why) return fail(why); }
 
   const w = c.website.presence;
   if (w === 'has' && !b.has_website) return fail('No website');
@@ -80,7 +93,8 @@ const triFlag = (setting, value, yesReason, noReason) => {
 };
 
 /** Evaluate after enrichment. `b` has parsed JSON columns and a `scored` result. */
-export function stage2(b, c) {
+export function stage2(b, c, opts = {}) {
+  if (opts.lateRatings) { const why = reviewVerdict(b, c, opts, true); if (why) return fail(why); }
   const a = b.analysis, f = a?.flags || {}, w = c.website;
   const wantsSiteFacts = w.reachable !== 'any' || w.redirects !== 'any' || w.https !== 'any' || w.mobile !== 'any' || w.performance.length || w.conditions.length;
   if (wantsSiteFacts) {

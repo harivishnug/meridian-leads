@@ -70,7 +70,7 @@ export const WEBSITE_CONDITIONS = [
 ];
 
 /** Requests per month a provider gives away before billing starts (Google Places Text Search, Enterprise tier). */
-export const FREE_ALLOWANCE = { google_places: 1000 };
+export const FREE_ALLOWANCE = { google_places: 1000, serpapi: 250, tavily: 1000 };
 /** Requests from `add` that would be billed, given `used` so far this month. */
 export const billableRequests = (used, add, free) => Math.max(0, used + add - Math.max(free, used));
 
@@ -80,7 +80,8 @@ export const DEFAULT_SETTINGS = {
   analysis: { cacheDays: 14, concurrency: 4, checkBrokenLinks: true, respectRobots: true },
   defaults: { radiusKm: 15, unit: 'km', maxResults: 300, currency: 'USD' },
   // Google's monthly free allowance for the Places requests Meridian makes is 1,000, so that is the default hard stop.
-  budgets: { google_places: FREE_ALLOWANCE.google_places, pagespeed: 2000, osm: 0 },
+  // serper's 2,500 free credits are a one-off allowance, so its default budget is that total rather than a monthly figure.
+  budgets: { google_places: FREE_ALLOWANCE.google_places, pagespeed: 2000, osm: 0, serpapi: FREE_ALLOWANCE.serpapi, serper: 2500, tavily: FREE_ALLOWANCE.tavily },
   costs: { google_places: 35 },
 };
 
@@ -98,6 +99,8 @@ export function defaultSearchConfig() {
     contact: { form: 'any', minMethods: 0 },
     score: { min: 0 },
     options: { analyzeWebsites: true, coverage: 'standard', maxResults: 300, onlyNew: false },
+    // Extra data added to what the main source returns. ratings: 'auto' uses a ratings source when one is set up.
+    enrich: { ratings: 'auto', ratingsPages: 1, social: 'off', socialMax: 40, handles: true },
   };
 }
 
@@ -105,7 +108,7 @@ export function defaultSearchConfig() {
 export function normalizeConfig(input = {}) {
   const base = defaultSearchConfig();
   const out = { ...base, ...input };
-  for (const k of ['geo', 'keywords', 'website', 'social', 'reviews', 'business', 'contact', 'score', 'options']) out[k] = { ...base[k], ...(input[k] || {}) };
+  for (const k of ['geo', 'keywords', 'website', 'social', 'reviews', 'business', 'contact', 'score', 'options', 'enrich']) out[k] = { ...base[k], ...(input[k] || {}) };
   out.geo.exclude = { ...base.geo.exclude, ...(input.geo?.exclude || {}) };
   out.industries = Array.isArray(input.industries) ? input.industries : [];
   return out;
@@ -198,6 +201,8 @@ export function describeConfig(config, { industryLabel = (id) => id, caps = null
 
   if (c.score.min > 0) add('Score', `Lead score ${c.score.min} or higher`);
   if (c.options.onlyNew) add('Scope', 'Only businesses not seen in earlier searches');
+  if (c.enrich.ratings === 'on') add('Extra data', 'Google ratings and review counts added where found');
+  if (c.enrich.social === 'on') add('Extra data', `Instagram looked up by web search for up to ${c.enrich.socialMax} leads`);
   return out;
 }
 

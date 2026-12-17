@@ -2,9 +2,12 @@ import { C, now, parse } from '../store.js';
 import { encrypt, decrypt, maskSecret } from '../auth.js';
 import { fetchRetry, ProviderError, Throttle } from '../http.js';
 import { log } from '../log.js';
+import { IS_TEST } from '../config.js'; // tests never reach an external dataset unless they switch one on
 import { googlePlaces } from './google.js';
 import { osm } from './osm.js';
 import { overture } from './overture.js';
+import { serpapi, serper } from './serp.js';
+import { tavily, fsqOpen } from './enrich.js';
 
 const psiThrottle = new Throttle(400);
 
@@ -52,7 +55,9 @@ export const pagespeed = {
 };
 
 // Order matters: "Automatic" picks the first ready search source. Overture needs no key and no shared server.
-export const PROVIDERS = [googlePlaces, overture, osm, pagespeed];
+// Each source may also declare abilities in `can`: ratings (Google ratings for a search), reviews (review text on demand),
+// webLookup (web search for missing profiles), socialMatch (handles from an open dataset).
+export const PROVIDERS = [googlePlaces, overture, serpapi, serper, osm, pagespeed, tavily, fsqOpen];
 export const getProvider = (id) => PROVIDERS.find((p) => p.id === id) || null;
 
 /** A user's stored configuration for a provider, with env fallback for the key. */
@@ -63,8 +68,9 @@ export async function providerConfig(userId, id) {
   const envSecret = p?.envKey ? process.env[p.envKey] || null : null;
   const secret = stored || envSecret;
   const defaults = Object.fromEntries((p?.options || []).map((o) => [o.key, o.default]));
-  // Search providers that need no key are on by default; enrichment is opt-in.
-  const enabled = row ? Boolean(row.enabled) : p?.kind === 'search' ? !p.requiresKey || Boolean(envSecret) : false;
+  // Search providers that need no key are on by default; enrichment is opt-in unless it is free and keyless (defaultOn)
+  // or its key was supplied through the environment.
+  const enabled = row ? Boolean(row.enabled) : p?.defaultOn && !IS_TEST ? true : p?.kind === 'search' ? !p.requiresKey || Boolean(envSecret) : Boolean(p?.requiresKey && envSecret);
   return {
     secret, secretSource: stored ? 'app' : envSecret ? 'env' : null,
     options: { ...defaults, ...parse(row?.options, {}) },
@@ -80,7 +86,7 @@ export async function listProviders(userId) {
     const cfg = await providerConfig(userId, p.id);
     return {
       id: p.id, name: p.name, kind: p.kind, summary: p.summary, requiresKey: p.requiresKey, keyOptional: Boolean(p.keyOptional),
-      capabilities: p.capabilities, optionFields: p.options, setup: p.setup, docsUrl: p.docsUrl, limits: p.limits, envKey: p.envKey || null,
+      capabilities: p.capabilities, can: p.can || {}, optionFields: p.options, setup: p.setup, docsUrl: p.docsUrl, limits: p.limits, envKey: p.envKey || null,
       hasSecret: Boolean(cfg.secret), secretMasked: maskSecret(cfg.secret), secretSource: cfg.secretSource,
       options: cfg.options, enabled: cfg.enabled, ready: cfg.ready, status: cfg.status, statusMessage: cfg.statusMessage, validatedAt: cfg.validatedAt,
     };
@@ -131,4 +137,18 @@ export async function resolveSearchProvider(userId, requested) {
   }
   for (const p of search) { const cfg = await providerConfig(userId, p.id); if (cfg.ready) return { provider: p, cfg }; }
   throw Object.assign(new Error('No data source is switched on. Enable one under Data sources.'), { status: 400, code: 'provider_not_ready' });
+}
+
+/**
+ * The first ready source that has an ability (see `can`), honouring a preferred order.
+ * Returns { provider, cfg } or null.
+ */
+export async function firstReady(userId, ability, { prefer = [], exclude = [] } = {}) {
+  const order = [...prefer.map(getProvider).filter(Boolean), ...PROVIDERS.filter((p) => !prefer.includes(p.id))];
+  for (const p of order) {
+    if (!p.can?.[ability] || exclude.includes(p.id)) continue;
+    const cfg = await providerConfig(userId, p.id);
+    if (cfg.ready) return { provider: p, cfg };
+  }
+  return null;
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, ChevronRight, CircleAlert, Factory, Gauge, Globe, Info, MapPin, MessageSquare, Phone, Play, Plus, RotateCcw, Save, Search, Share2, Star, X } from 'lucide-react';
+import { Building2, ChevronRight, CircleAlert, Factory, Gauge, Globe, Info, Layers, MapPin, MessageSquare, Phone, Play, Plus, RotateCcw, Save, Search, Share2, Star, X } from 'lucide-react';
 import { api } from '../api.js';
 import { useApp } from '../App.jsx';
 import { Field, NumInput, Range, Seg, Select, Spinner, Switch, TagInput, Tri, fmtNum, useUI } from '../ui.jsx';
@@ -10,7 +10,7 @@ const DRAFT_KEY = 'meridian.searchDraft';
 const readDraft = () => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch { return null; } };
 const writeDraft = (c) => { try { if (c) localStorage.setItem(DRAFT_KEY, JSON.stringify(c)); else localStorage.removeItem(DRAFT_KEY); } catch { /* storage unavailable */ } };
 
-const GROUPS = ['Where', 'Industry', 'Website', 'Social', 'Reviews', 'Business', 'Contact', 'Score', 'Scope'];
+const GROUPS = ['Where', 'Industry', 'Website', 'Social', 'Reviews', 'Business', 'Contact', 'Extra data', 'Score', 'Scope'];
 
 function Section({ id, icon: Icon, title, hint, count, open, onToggle, children }) {
   return (
@@ -69,7 +69,13 @@ export default function NewSearch() {
   // ---- data source in effect ----
   const searchProviders = app.providers.filter((p) => p.kind === 'search');
   const provider = config.provider === 'auto' ? searchProviders.find((p) => p.ready) : searchProviders.find((p) => p.id === config.provider);
-  const caps = provider?.capabilities || { ratings: true, status: true };
+  // Extra data sources: Google ratings (when the main source has none), web lookup of Instagram, open-data handles.
+  const baseCaps = provider?.capabilities || { ratings: true, status: true };
+  const ratingsSource = baseCaps.ratings ? null : app.providers.find((x) => x.can?.ratings && x.ready && x.id !== provider?.id) || null;
+  const lookupSource = ['tavily', 'serper', 'serpapi'].map((id) => app.providers.find((x) => x.id === id)).find((x) => x?.ready && x.can?.webLookup) || null;
+  const handlesSource = app.providers.find((x) => x.id === 'fsq_open' && x.enabled) || null;
+  const ratingsLate = Boolean(ratingsSource) && config.enrich.ratings !== 'off';
+  const caps = { ...baseCaps, ratings: baseCaps.ratings ? true : ratingsLate ? 'late' : false };
   const noRatings = caps.ratings === false;
 
   const conditions = useMemo(() => describeConfig(config, { industryLabel: app.industryLabel, caps }), [config, app.industryLabel, caps]);
@@ -78,7 +84,7 @@ export default function NewSearch() {
   const missing = !config.geo.country ? 'Choose a country to begin.' : !(config.geo.areas.length || config.geo.wholeCountry) ? 'Add a region, city, postal code or custom area.' : !(config.industries.length || config.keywords.custom.length) ? 'Choose an industry or add a search phrase.' : null;
 
   // ---- live plan preview (debounced) ----
-  const planKey = JSON.stringify([config.provider, config.geo, config.industries, config.keywords.custom, config.options, config.website, config.contact.form, config.reviews, config.business.status]);
+  const planKey = JSON.stringify([config.provider, config.geo, config.industries, config.keywords.custom, config.options, config.website, config.contact.form, config.reviews, config.business.status, config.enrich]);
   const seq = useRef(0);
   useEffect(() => {
     setEstimate({ loading: false, data: null, error: null });
@@ -332,7 +338,8 @@ export default function NewSearch() {
           </Section>
 
           <Section id="reviews" icon={Star} title="Reviews and reputation" hint="Review count, star rating, recency, growth" count={countOf('Reviews')} open={open.reviews} onToggle={toggle}>
-            {noRatings && <div className="notice warn"><CircleAlert /><div>{provider?.name} has no ratings or reviews, so these filters are skipped. <Link to="/sources">Connect Google Places</Link> to use them.</div></div>}
+            {noRatings && <div className="notice warn"><CircleAlert /><div>{provider?.name} has no ratings or reviews, so these filters are skipped. <Link to="/sources">Add a free SerpApi or Serper key</Link> to bring in Google ratings.</div></div>}
+            {ratingsLate && <div className="notice info"><Info /><div>Google ratings are added through {ratingsSource.name}. When you set a filter here, businesses with no rating found are filtered out.</div></div>}
             <div style={noRatings ? { opacity: 0.5, pointerEvents: 'none' } : {}} className="stack" aria-disabled={noRatings}>
               <Row label="Review count">
                 <div className="row"><NumInput style={{ maxWidth: 120 }} value={r.minCount} placeholder="Minimum" onChange={(v) => update((c) => { c.reviews.minCount = v; if (v) c.reviews.noReviews = false; })} /><span className="muted">to</span><NumInput style={{ maxWidth: 120 }} value={r.maxCount} placeholder="Maximum" onChange={(v) => update((c) => { c.reviews.maxCount = v; })} />
@@ -381,6 +388,35 @@ export default function NewSearch() {
             <Row label="Instagram profile"><Tri value={platformState('instagram')} yes="Available" no="Not found" onChange={(v) => setPlatform('instagram', v)} /></Row>
             <Row label="Contact methods" note="Phone, email, form, Facebook, Instagram">
               <Seg value={config.contact.minMethods} onChange={(v) => update((c) => { c.contact.minMethods = v; })} options={[{ value: 0, label: 'Any' }, { value: 1, label: '1+' }, { value: 2, label: '2+' }, { value: 3, label: '3+' }, { value: 4, label: '4+' }]} />
+            </Row>
+          </Section>
+
+          <Section id="extra" icon={Layers} title="Extra data" hint="Google ratings, Instagram lookup, open-data handles" count={countOf('Extra data')} open={open.extra} onToggle={toggle}>
+            <div className="notice"><Info /><div>Always on and free: each business’s own website is read for social links, a rating it publishes about itself, and links to its review profiles.</div></div>
+            <Row label="Google ratings" note="Star rating and review count">
+              {baseCaps.ratings ? <span className="muted">Already included by {provider?.name}.</span> : ratingsSource ? (
+                <div className="stack tight">
+                  <Switch checked={config.enrich.ratings !== 'off'} onChange={(v) => update((c) => { c.enrich.ratings = v ? 'on' : 'off'; })}>Add ratings through {ratingsSource.name}</Switch>
+                  {config.enrich.ratings !== 'off' && (
+                    <div className="row wrap"><span className="muted small">Rated businesses per area and search phrase</span>
+                      <Seg value={config.enrich.ratingsPages} onChange={(v) => update((c) => { c.enrich.ratingsPages = v; })} options={[{ value: 1, label: 'Up to 20' }, { value: 2, label: '40' }, { value: 3, label: '60' }]} />
+                    </div>
+                  )}
+                </div>
+              ) : <span className="muted">Not set up. <Link to="/sources">Add a free SerpApi or Serper key</Link> (no card needed).</span>}
+            </Row>
+            <Row label="Instagram lookup" note="Web search for leads with no Instagram link">
+              {lookupSource ? (
+                <div className="row wrap">
+                  <Switch checked={config.enrich.social === 'on'} onChange={(v) => update((c) => { c.enrich.social = v ? 'on' : 'off'; })}>Look up through {lookupSource.name}</Switch>
+                  {config.enrich.social === 'on' && <><span className="muted small">for up to</span><NumInput style={{ maxWidth: 90 }} min={1} max={500} value={config.enrich.socialMax} onChange={(v) => update((c) => { c.enrich.socialMax = v || 40; })} /><span className="muted small">best-scoring leads (1 request each)</span></>}
+                </div>
+              ) : <span className="muted">Not set up. <Link to="/sources">Add a free Tavily key</Link> (1,000 lookups a month, no card).</span>}
+            </Row>
+            <Row label="Open-data handles" note="Foursquare open places, free">
+              <Switch checked={Boolean(handlesSource) && config.enrich.handles} disabled={!handlesSource} onChange={(v) => update((c) => { c.enrich.handles = v; })}>
+                {handlesSource ? 'Match found businesses for Instagram, X and Facebook handles' : <span className="muted">Switched off under Data sources</span>}
+              </Switch>
             </Row>
           </Section>
 
@@ -434,6 +470,12 @@ export default function NewSearch() {
                   {p.maxRecords != null && <><dt>Listings retrievable</dt><dd>up to {fmtNum(p.maxRecords)}</dd></>}
                   <dt>Stops after</dt><dd>{fmtNum(p.resultCap)} passing</dd>
                   <dt>Website analysis</dt><dd>{{ required: 'Required by filters', on: 'On', off: 'Off' }[p.analysis]}{p.pagespeed ? ' + PageSpeed' : ''}</dd>
+                  {(p.extras || []).map((x) => (
+                    <div key={x.kind} style={{ display: 'contents' }}>
+                      <dt>{{ ratings: 'Google ratings', social: 'Instagram lookup', handles: 'Open-data handles' }[x.kind]}</dt>
+                      <dd>{x.kind === 'handles' ? 'Foursquare, free' : `${x.kind === 'social' ? 'up to ' : 'about '}${fmtNum(x.requests)} ${x.name.replace('Google Maps via ', '')} requests${x.budgetLeft != null ? ` (${fmtNum(x.budgetLeft)} left)` : ''}`}</dd>
+                    </div>
+                  ))}
                   {p.freeAllowance && <><dt>Free allowance</dt><dd>{fmtNum(p.usedThisMonth)} of {fmtNum(p.freeAllowance)} used this month</dd></>}
                   {p.freeAllowance && <><dt>Max API cost</dt><dd>{p.estimatedCost > 0 ? 'about $' + p.estimatedCost.toFixed(2) : '$0 (inside the free allowance)'}</dd></>}
                 </dl>

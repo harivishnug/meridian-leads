@@ -5,8 +5,10 @@ import crypto from 'node:crypto';
 export const ROOT = path.resolve(import.meta.dirname, '..');
 
 // Minimal .env loader (no dependency): KEY=VALUE lines, existing env wins.
+// Tests never read .env: it points at the real database and sign-in settings, and a test run must not touch either.
 const envFile = path.join(ROOT, '.env');
-if (fs.existsSync(envFile)) {
+const skipDotenv = process.env.NODE_ENV === 'test' || process.env.MERIDIAN_NO_DOTENV === '1';
+if (!skipDotenv && fs.existsSync(envFile)) {
   for (const line of fs.readFileSync(envFile, 'utf8').split('\n')) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
     if (!m || line.trim().startsWith('#')) continue;
@@ -37,7 +39,8 @@ export const FIREBASE = {
   appId: process.env.FIREBASE_APP_ID || null,
 };
 // 'firestore' (default) or 'memory'. Memory keeps everything in RAM and loses it on restart: tests and quick trials only.
-export const STORE = process.env.STORE || (IS_TEST ? 'memory' : 'firestore');
+// Tests always use memory, whatever the environment says, so they can never write to a real database.
+export const STORE = IS_TEST ? 'memory' : process.env.STORE || 'firestore';
 // API_PORT wins so that dev tools which inject PORT for the web server do not move the API.
 export const PORT = Number(process.env.API_PORT || process.env.PORT || 8787);
 export const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || 'data');

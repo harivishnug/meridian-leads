@@ -7,11 +7,17 @@ import { taxonomyLabel } from '../shared/taxonomy.js';
 import { resolveAreas } from './geo.js';
 import { sleep } from './http.js';
 import { IS_TEST } from './config.js';
-import { resolveSearchProvider, providerConfig, pagespeed, getProvider } from './providers/index.js';
+import { resolveSearchProvider, providerConfig, pagespeed, getProvider, firstReady } from './providers/index.js';
+import { fsqOpen } from './providers/enrich.js';
+import { pickProfile, profileQuery, matchHandles, sameBusiness } from './lookup.js';
 import { stage1, stage2, requiresAnalysis, ignoredFilters } from './filters.js';
-import { upsertListing, applyAnalysis, rescore, rescoreMany, computeRescore, nameKeyCounts, hydrate, getSettings, hasReviewGrowth, searchStats } from './businesses.js';
+import { upsertListing, applyAnalysis, addSocial, rescore, rescoreMany, computeRescore, nameKeyCounts, hydrate, getSettings, hasReviewGrowth, searchStats } from './businesses.js';
 import { analyzeWebsite } from './analyzer.js';
 import { normalizeUrl } from './normalize.js';
+
+// Web-search sources for profile lookups, cheapest renewable allowance first.
+const LOOKUP_ORDER = ['tavily', 'serper', 'serpapi'];
+const capsFor = (provider, ratingsVia) => ({ ...provider.capabilities, ratings: provider.capabilities.ratings ? true : ratingsVia ? 'late' : false });
 
 const jobs = new Map(); // searchId -> { controller, progress }
 const FATAL = new Set(['invalid_key', 'api_disabled', 'billing', 'key_restricted', 'quota', 'missing_key', 'budget']);
@@ -39,15 +45,28 @@ async function buildPlan(userId, rawConfig) {
   const { provider, cfg } = await resolveSearchProvider(userId, config.provider);
   const { areas, warnings } = await resolveAreas(config, { needsBoundary: Boolean(provider.needsBoundary) });
   if (!areas.length) throw bad(warnings[0] || 'None of the selected areas could be located.');
-  const tasks = provider.plan(config, areas);
-  if (!tasks.length) throw bad('The selected industries have no mapping for this data source. Add a search phrase or pick another industry.');
+  const mine = provider.plan(config, areas).map((t) => ({ ...t, provider: provider.id }));
+  if (!mine.length) throw bad('The selected industries have no mapping for this data source. Add a search phrase or pick another industry.');
+
+  // Ratings: a source with its own ratings needs nothing extra. Otherwise Google ratings are merged in from a
+  // ratings source when one is set up. Those queries run first, so each business is rated before it is filtered.
+  let ratings = null;
+  if (!provider.capabilities.ratings && config.enrich.ratings !== 'off') {
+    ratings = await firstReady(userId, 'ratings', { exclude: [provider.id] });
+    if (!ratings && config.enrich.ratings === 'on') warnings.push('Google ratings were requested, but no ratings source is set up. Add a free SerpApi or Serper key under Data sources.');
+  }
+  const lookup = config.enrich.social === 'on' ? await firstReady(userId, 'webLookup', { prefer: LOOKUP_ORDER }) : null;
+  if (config.enrich.social === 'on' && !lookup) warnings.push('Instagram lookup was requested, but no web-search source is set up. Add a free Tavily key under Data sources.');
+  const rated = ratings ? ratings.provider.plan(config, areas, { pages: config.enrich.ratingsPages }).map((t) => ({ ...t, provider: ratings.provider.id, label: `${t.label} (Google ratings)` })) : [];
+  const tasks = [...rated, ...mine];
   if (tasks.length > 400) throw bad(`This search would run ${tasks.length} queries. Reduce the number of areas or industries (limit 400).`);
-  return { config, provider, cfg, areas, tasks, warnings: [...warnings, ...ignoredFilters(config, provider.capabilities)] };
+  const caps = capsFor(provider, ratings?.provider.id);
+  return { config, provider, cfg, areas, tasks, mine, rated, ratings, lookup, caps, warnings: [...warnings, ...ignoredFilters(config, caps)] };
 }
 
 /** What a search will do, without running it. */
 export async function previewSearch(userId, rawConfig) {
-  const { config, provider, areas, tasks, warnings } = await buildPlan(userId, rawConfig);
+  const { config, provider, areas, mine: tasks, rated, ratings, lookup, caps, warnings } = await buildPlan(userId, rawConfig);
   const settings = await getSettings(userId);
   const left = await budgetLeft(userId, provider.id);
   const used = await monthUsage(userId, provider.id);
@@ -57,9 +76,21 @@ export async function previewSearch(userId, rawConfig) {
   if (provider.id === 'osm' && areas.some((a) => a.kind === 'state' || a.kind === 'country')) {
     warnings.push('Whole regions and countries are very heavy requests for OpenStreetMap’s free public servers, which are shared and often busy or time out. Choosing cities gives much more reliable results.');
   }
+  // Extra data: what it adds and what it will spend.
+  const extras = [];
+  const remaining = async (id) => { const n = await budgetLeft(userId, id); return n === Infinity ? null : Math.max(0, n); };
+  if (ratings) {
+    const requests = rated.length * Math.min(3, Math.max(1, Number(config.enrich.ratingsPages) || 1)) * (ratings.provider.id === 'serper' ? 3 : 1);
+    const left = await remaining(ratings.provider.id);
+    extras.push({ kind: 'ratings', id: ratings.provider.id, name: ratings.provider.name, requests, budgetLeft: left });
+    if (left != null && requests > left) warnings.push(`Google ratings need about ${requests} ${ratings.provider.name} requests, but only ${left} remain in this month’s budget. Ratings will stop when it runs out; the rest of the search continues.`);
+  }
+  if (lookup) extras.push({ kind: 'social', id: lookup.provider.id, name: lookup.provider.name, requests: Number(config.enrich.socialMax) || 0, budgetLeft: await remaining(lookup.provider.id) });
+  if (config.enrich.handles && (await providerConfig(userId, 'fsq_open')).enabled && areas.some((a) => a.radiusKm && a.lat != null)) extras.push({ kind: 'handles', id: 'fsq_open', name: fsqOpen.name, requests: 0, budgetLeft: null });
   const analysis = requiresAnalysis(config) ? 'required' : config.options.analyzeWebsites ? 'on' : 'off';
   return {
-    provider: { id: provider.id, name: provider.name, capabilities: provider.capabilities },
+    provider: { id: provider.id, name: provider.name, capabilities: caps },
+    ratingsMode: caps.ratings === true ? 'native' : caps.ratings ? 'enriched' : 'none', extras,
     areas: areas.map((a) => ({ label: a.label, kind: a.kind, radiusKm: a.radiusKm })),
     queryCount: tasks.length, queries: tasks.slice(0, 40).map((t) => t.label),
     maxRequests, maxRecords: provider.id === 'google_places' ? tasks.length * provider.capabilities.perQueryCap : null,
@@ -74,7 +105,7 @@ export async function previewSearch(userId, rawConfig) {
 
 /** Real record counts from providers that support counting (OpenStreetMap). */
 export async function estimateSearch(userId, rawConfig) {
-  const { provider, cfg, tasks } = await buildPlan(userId, rawConfig);
+  const { provider, cfg, mine: tasks } = await buildPlan(userId, rawConfig);
   if (!provider.estimate) return { supported: false };
   const sample = tasks.slice(0, 12);
   let total = 0; const byQuery = [];
@@ -95,17 +126,17 @@ function defaultName(config, areas) {
 }
 
 export async function startSearch(userId, rawConfig) {
-  const { config, provider, areas, tasks, warnings } = await buildPlan(userId, rawConfig);
+  const { config, provider, areas, tasks, ratings, lookup, warnings } = await buildPlan(userId, rawConfig);
   if (await budgetLeft(userId, provider.id) <= 0) throw bad(`This month’s request budget for ${provider.name} is used up. Raise it under Usage, or wait for next month.`);
   const name = (config.name || '').trim() || defaultName(config, areas);
   const id = newId();
   await C.searches(userId).set(id, {
-    name, provider: provider.id, config: JSON.stringify({ ...config, name }), plan: JSON.stringify({ areas: areas.map((a) => a.label), warnings }),
+    name, provider: provider.id, config: JSON.stringify({ ...config, name }), plan: JSON.stringify({ areas: areas.map((a) => a.label), warnings, ratingsVia: ratings?.provider.id || null, lookupVia: lookup?.provider.id || null }),
     status: 'queued', progress: '{}', error: null, created_at: now(), started_at: null, finished_at: null,
   });
   const out = batch();
   const tasksCol = C.tasks(userId, id);
-  tasks.forEach((t, i) => out.set(tasksCol, String(i).padStart(4, '0'), { seq: i, label: t.label, payload: JSON.stringify(t.payload), status: 'pending', attempts: 0, cursor: null, fetched: 0, error: null, updated_at: null }));
+  tasks.forEach((t, i) => out.set(tasksCol, String(i).padStart(4, '0'), { seq: i, label: t.label, provider: t.provider, payload: JSON.stringify(t.payload), status: 'pending', attempts: 0, cursor: null, fetched: 0, error: null, updated_at: null }));
   await out.commit();
   log('info', 'search', `Search ${id} queued: ${name}`, { provider: provider.id, queries: tasks.length }, userId);
   runSearch(userId, id).catch((err) => log('error', 'search', `Search ${id} crashed: ${err.stack || err.message}`, null, userId));
@@ -160,7 +191,16 @@ async function runSearch(userId, searchId) {
 
   try {
     const { provider, cfg } = await resolveSearchProvider(userId, search.provider);
-    const caps = provider.capabilities;
+    const plan = parse(search.plan, {});
+    const caps = capsFor(provider, plan.ratingsVia);
+    const lateRatings = caps.ratings === 'late';
+    // A search can draw on more than one source: each query names its own.
+    const provs = new Map([[provider.id, { provider, cfg }]]);
+    const providerFor = async (id) => {
+      if (!provs.has(id)) { const p = getProvider(id); provs.set(id, p ? { provider: p, cfg: await providerConfig(userId, id) } : null); }
+      return provs.get(id);
+    };
+    const dead = new Map(); // extra source id -> why its remaining queries are skipped
     const doAnalysis = config.options.analyzeWebsites || requiresAnalysis(config);
     const psiCfg = await providerConfig(userId, 'pagespeed');
     const cacheMs = Math.max(0, Number(settings.analysis.cacheDays) || 0) * 864e5;
@@ -169,7 +209,7 @@ async function runSearch(userId, searchId) {
     const finalize = async (businessId) => {
       const b = await rescore(userId, businessId, settings.weights);
       if (!b) return;
-      const r = stage2(b, config);
+      const r = stage2(b, config, { lateRatings, reviewGrowth: lateRatings && config.reviews.growing ? await hasReviewGrowth(userId, businessId) : false });
       await resultsCol.update(businessId, { qualified: r.pass ? 1 : 0, reject_reason: r.reason ?? null });
     };
 
@@ -237,7 +277,16 @@ async function runSearch(userId, searchId) {
       if (signal.aborted || fatal) return 'stop';
       if (task.status === 'done' || task.status === 'skipped') return null;
       if (progress.passed >= cap) { await setTask(task.id, 'skipped', 0, null, task.fetched, 'Result limit reached'); progress.tasksDone++; return null; }
-      if ((await budgetLeft(userId, provider.id)) <= 0) { fatal = Object.assign(new Error(`Monthly request budget for ${provider.name} reached. Raise it under Usage to continue.`), { code: 'budget' }); return 'stop'; }
+      const tp = await providerFor(task.provider || provider.id);
+      const isPrimary = !task.provider || task.provider === provider.id;
+      const skip = async (why) => { await setTask(task.id, 'failed', 0, task.cursor, task.fetched, why); progress.tasksFailed++; return null; };
+      if (!tp || !tp.cfg.ready) return skip('This data source is no longer set up.');
+      if (dead.has(tp.provider.id)) return skip(dead.get(tp.provider.id));
+      if ((await budgetLeft(userId, tp.provider.id)) <= 0) {
+        const why = `Monthly request budget for ${tp.provider.name} reached. Raise it under Usage to continue.`;
+        if (isPrimary) { fatal = Object.assign(new Error(why), { code: 'budget' }); return 'stop'; }
+        dead.set(tp.provider.id, why); return skip(why);
+      }
       const payload = parse(task.payload);
       progress.current = task.label; save(true);
       let fetched = task.fetched, cursor = task.cursor;
@@ -245,16 +294,27 @@ async function runSearch(userId, searchId) {
       const allowance = Math.max(1, Math.ceil((cap - progress.passed) / Math.max(1, tasksLeft)));
       let taken = 0;
       const ctx = {
-        secret: cfg.secret, options: cfg.options, config, signal, cursor,
-        usage: (kind, n) => recordUsage(userId, provider.id, kind, n, searchId),
+        secret: tp.cfg.secret, options: tp.cfg.options, config, signal, cursor,
+        usage: (kind, n) => recordUsage(userId, tp.provider.id, kind, n, searchId),
         log: (level, message) => { if (level === 'warn') { progress.retries++; progress.note = message; save(true); } slog(level, `${task.label}: ${message}`); },
       };
       try {
-        for await (const page of provider.search(payload, ctx)) {
+        for await (const page of tp.provider.search(payload, ctx)) {
           for (const item of page.items) {
             if (!item.name || !item.providerId || progress.passed >= cap || taken >= allowance) continue;
-            const { id, isNew } = await upsertListing(userId, item, { provider: provider.id, industryId: payload.industryId, industryLabel: payload.industryLabel, areaLabel: payload.area.label, countryCode: payload.area.countryCode, caps });
-            if (await resultsCol.get(id)) continue; // same business from an overlapping query
+            const { id, isNew } = await upsertListing(userId, item, { provider: tp.provider.id, industryId: payload.industryId, industryLabel: payload.industryLabel, areaLabel: payload.area.label, countryCode: payload.area.countryCode, caps });
+            const prior = await resultsCol.get(id);
+            if (prior) {
+              // The same business from another query or source. If it failed the listing filters before, the data just merged in may change that.
+              if (prior.stage1_pass === 0) {
+                const merged = await bizCol.get(id);
+                if (stage1(hydrate(merged), config, caps, { isNew: Boolean(prior.is_new), reviewGrowth: false }).pass) {
+                  await resultsCol.update(id, { stage1_pass: 1, qualified: null, reject_reason: null });
+                  progress.passed++; taken++; await route(id, merged);
+                }
+              }
+              continue;
+            }
             const row = await bizCol.get(id);
             const s1 = stage1(hydrate(row), config, caps, { isNew, reviewGrowth: config.reviews.growing ? await hasReviewGrowth(userId, id) : false });
             await resultsCol.set(id, { is_new: isNew ? 1 : 0, stage1_pass: s1.pass ? 1 : 0, qualified: s1.pass ? null : 0, reject_reason: s1.reason ?? null, added_at: now() });
@@ -275,7 +335,9 @@ async function runSearch(userId, searchId) {
         await setTask(task.id, 'failed', 1, cursor, fetched, err.message);
         progress.tasksFailed++;
         slog('error', `Query failed: ${task.label}: ${err.message}`, { code: err.code, status: err.status });
-        if (FATAL.has(err.code)) fatal = err; // configuration problems will fail every query: stop early
+        // Configuration problems will fail every query of that source: stop the search if it is the main source,
+        // otherwise drop the extra source and carry on.
+        if (FATAL.has(err.code)) { if (isPrimary) fatal = err; else dead.set(tp.provider.id, err.message); }
         else if (err.retryable && !lastPass) retryLater.push(task.id);
       }
       save(true);
@@ -302,6 +364,59 @@ async function runSearch(userId, searchId) {
     await queue.drain();
 
     if (!signal.aborted) {
+      // ---- enrichment: social handles from open data, then web lookups for the best leads still missing Instagram ----
+      const passedIds = async () => (await resultsCol.all()).filter((r) => r.stage1_pass === 1).map((r) => r.id);
+      const circles = [...new Map(tasks.map((t) => parse(t.payload)?.area).filter((a) => a && a.radiusKm && a.lat != null).map((a) => [a.label, a])).values()];
+      if (config.enrich.handles && circles.length && (await providerConfig(userId, 'fsq_open')).enabled) {
+        const byId = await bizCol.byId();
+        const wanting = (await passedIds()).map((id) => byId.get(id)).filter(Boolean).filter((b) => { const have = parse(b.social, {}); return !have.instagram || !have.x || !have.facebook; });
+        if (wanting.length) {
+          progress.stage = 'enrich'; progress.current = 'Matching social handles from Foursquare open data'; save(true);
+          let added = 0;
+          for (const area of circles) {
+            if (signal.aborted) break;
+            try {
+              const rows = await fsqOpen.handles(area, signal);
+              recordUsage(userId, 'fsq_open', 'handles', 1, searchId);
+              for (const [id, hit] of matchHandles(rows, wanting, area.countryCode)) {
+                added += await addSocial(userId, id, hit.social, 'foursquare');
+                if (hit.email && !(await bizCol.get(id))?.email) await bizCol.update(id, { email: hit.email, email_source: 'foursquare' });
+              }
+            } catch (err) {
+              if (err.code === 'cancelled') break;
+              slog('warn', `Foursquare handle matching failed for ${area.label}: ${err.message}`);
+            }
+          }
+          progress.handlesAdded = added;
+        }
+      }
+      const lp = config.enrich.social === 'on' && plan.lookupVia ? await providerFor(plan.lookupVia) : null;
+      if (lp?.cfg.ready && !signal.aborted) {
+        const byId = await bizCol.byId();
+        const recently = Date.now() - 30 * 864e5;
+        const todo = (await passedIds()).map((id) => byId.get(id)).filter(Boolean)
+          .filter((b) => !parse(b.social, {}).instagram && !(b.social_lookup_at && Date.parse(b.social_lookup_at) > recently))
+          .sort((x, y) => (y.score ?? 0) - (x.score ?? 0)).slice(0, Math.max(0, Number(config.enrich.socialMax) || 0));
+        progress.stage = 'enrich'; progress.lookupTotal = todo.length; progress.lookupDone = 0; progress.lookupFound = 0; save(true);
+        const lctx = { secret: lp.cfg.secret, options: lp.cfg.options, signal, usage: (kind, n) => recordUsage(userId, lp.provider.id, kind, n, searchId) };
+        for (const b of todo) {
+          if (signal.aborted) break;
+          if ((await budgetLeft(userId, lp.provider.id)) <= 0) { slog('warn', `Instagram lookup stopped: the monthly budget for ${lp.provider.name} is used up`); break; }
+          progress.current = `Looking up Instagram for ${b.name}`;
+          try {
+            const pick = pickProfile(await lp.provider.webSearch(profileQuery(b), lctx), b, 'instagram');
+            if (pick) progress.lookupFound += await addSocial(userId, b.id, { instagram: pick.url }, pick.confidence === 'strong' ? 'web_search' : 'web_search_likely');
+            await bizCol.update(b.id, { social_lookup_at: now() });
+          } catch (err) {
+            if (err.code === 'cancelled') break;
+            slog('warn', `Instagram lookup failed for ${b.name}: ${err.message}`);
+            if (FATAL.has(err.code)) break;
+          }
+          progress.lookupDone++; save();
+        }
+      }
+      progress.current = null;
+
       // Chain detection depends on the whole result set, so qualification is re-evaluated once at the end.
       progress.stage = 'scoring'; save(true);
       const byId = await bizCol.byId();
@@ -312,7 +427,7 @@ async function runSearch(userId, searchId) {
         if (r.stage1_pass !== 1 || !row) continue;
         if (!(row.has_website === 0 || ['done', 'error'].includes(row.analysis_status) || row.site_condition === 'not_analyzed')) continue;
         const { fields, result } = computeRescore(row, counts, settings.weights);
-        const verdict = stage2(result, config);
+        const verdict = stage2(result, config, { lateRatings, reviewGrowth: lateRatings && config.reviews.growing ? await hasReviewGrowth(userId, r.id) : false });
         out.update(bizCol, r.id, fields);
         out.update(resultsCol, r.id, { qualified: verdict.pass ? 1 : 0, reject_reason: verdict.reason ?? null });
       }
@@ -384,9 +499,12 @@ const shape = async (userId, s, { detail = false } = {}) => {
   if (detail) {
     out.config = config;
     out.plan = parse(s.plan, {});
-    out.conditions = describeConfig(config, { industryLabel: taxonomyLabel, caps: provider?.capabilities });
-    out.capabilities = provider?.capabilities || {};
-    out.tasks = (await C.tasks(userId, s.id).all()).sort((a, b) => a.seq - b.seq).map((t) => ({ label: t.label, status: t.status, fetched: t.fetched, error: t.error }));
+    const caps = provider ? capsFor(provider, out.plan.ratingsVia) : {};
+    out.plan.ratingsName = getProvider(out.plan.ratingsVia)?.name || null;
+    out.plan.lookupName = getProvider(out.plan.lookupVia)?.name || null;
+    out.conditions = describeConfig(config, { industryLabel: taxonomyLabel, caps });
+    out.capabilities = caps;
+    out.tasks = (await C.tasks(userId, s.id).all()).sort((a, b) => a.seq - b.seq).map((t) => ({ label: t.label, provider: t.provider || s.provider, status: t.status, fetched: t.fetched, error: t.error }));
     out.usage = Object.entries((await C.searchUsage(userId).get(s.id))?.by || {}).map(([p, units]) => ({ provider: p, units }));
     const reasons = new Map();
     for (const r of await C.results(userId, s.id).all()) if (r.qualified === 0) reasons.set(r.reject_reason, (reasons.get(r.reject_reason) || 0) + 1);
@@ -461,4 +579,42 @@ export async function rescoreAll(userId) {
   const weights = (await getSettings(userId)).weights;
   const ids = (await C.businesses(userId).all()).map((b) => b.id);
   return rescoreMany(userId, ids, weights);
+}
+
+/**
+ * Fetch a business's Google rating and newest reviews on demand, through a ratings source.
+ * If the business has no Google listing reference yet, one Maps search finds it first.
+ */
+export async function fetchReviews(userId, businessId) {
+  const biz = C.businesses(userId);
+  const row = await biz.get(businessId);
+  if (!row) throw bad('Business not found.', 404);
+  const src = await firstReady(userId, 'reviews');
+  if (!src) throw bad('No ratings source is set up. Add a free SerpApi or Serper key under Data sources.');
+  if ((await budgetLeft(userId, src.provider.id)) <= 0) throw bad(`This month’s request budget for ${src.provider.name} is used up. Raise it under Usage and budgets.`);
+  const ctx = { secret: src.cfg.secret, options: src.cfg.options, config: null, signal: AbortSignal.timeout(90000), usage: (kind, n) => recordUsage(userId, src.provider.id, kind, n), log: () => {} };
+
+  let ref = parse(row.refs, {})?.google || null;
+  let listing = null;
+  if (!ref) {
+    const area = { label: row.city || row.found_near || '', lat: row.lat, lng: row.lng, radiusKm: row.lat != null ? 8 : null, countryCode: row.country_code };
+    const payload = { q: [row.name, row.address || row.city || String(row.found_near || '').split(',')[0]].filter(Boolean).join(', '), ll: row.lat != null ? `@${row.lat},${row.lng},15z` : null, area, pages: 1 };
+    for await (const page of src.provider.search(payload, ctx)) { listing = page.items.find((it) => sameBusiness(it, row)) || null; break; }
+    if (!listing) throw bad('No matching Google Maps listing was found for this business, so there are no reviews to show.', 404);
+    ref = listing.refs.google;
+  }
+  const out = await src.provider.reviews(ref, ctx);
+  const latest = out.reviews.map((r) => r.publishedAt).filter(Boolean).sort().pop() || null;
+  const fields = { reviews: JSON.stringify(out.reviews), latest_review_at: latest, refs: JSON.stringify({ ...parse(row.refs, {}), google: ref }) };
+  const rating = listing?.rating ?? out.rating, count = listing?.reviewCount ?? out.reviewCount;
+  // A Google figure replaces nothing but a missing value, the business's own claim, or an older Google figure.
+  if ((rating != null || count != null) && (row.rating == null || row.rating_source === 'website' || getProvider(row.rating_source)?.can?.ratings)) {
+    if (rating != null) fields.rating = rating;
+    if (count != null) fields.review_count = count;
+    fields.rating_source = src.provider.id;
+  }
+  if (listing?.mapsUrl && !row.maps_url) fields.maps_url = listing.mapsUrl;
+  await biz.update(businessId, fields);
+  await rescore(userId, businessId, (await getSettings(userId)).weights);
+  return { reviews: out.reviews.length, source: src.provider.name };
 }

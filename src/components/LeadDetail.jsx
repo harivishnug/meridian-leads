@@ -7,7 +7,10 @@ import { ClassBadge, ConditionBadge, ErrorNote, ExtLink, Field, Loading, StatusS
 import { PLATFORMS, SITE_CONDITIONS, classLabel, platformLabel } from '../../shared/constants.js';
 
 const VERDICT = { good: [CircleCheck, 'v-good'], warn: [TriangleAlert, 'v-warn'], bad: [CircleX, 'v-bad'], unknown: [CircleHelp, 'v-unknown'] };
-const SOURCE = { google_places: 'Google Places API', osm: 'OpenStreetMap' };
+const SOURCE = { google_places: 'Google Places API', osm: 'OpenStreetMap', overture: 'Overture Maps', serpapi: 'Google Maps (via SerpApi)', serper: 'Google Maps (via Serper)' };
+const RATING_FROM = { google_places: 'from Google', serpapi: 'from Google Maps, via SerpApi', serper: 'from Google Maps, via Serper', website: 'published on the business’s own website, not independently checked' };
+const VIA = { listing: 'from the listing', website: 'linked on the website', foursquare: 'from Foursquare open data, Dec 2024', web_search: 'found by web search, name matches', web_search_likely: 'found by web search, check it is the right business' };
+const REVIEW_SITES = { google: 'Google', yelp: 'Yelp', trustpilot: 'Trustpilot', tripadvisor: 'Tripadvisor', bbb: 'Better Business Bureau', houzz: 'Houzz', angi: 'Angi', homeadvisor: 'HomeAdvisor', thumbtack: 'Thumbtack', nextdoor: 'Nextdoor', checkatrade: 'Checkatrade', trustatrader: 'TrustATrader' };
 const STATUS_TEXT = { OPERATIONAL: 'Operating', CLOSED_TEMPORARILY: 'Temporarily closed', CLOSED_PERMANENTLY: 'Permanently closed' };
 const FIELD_LABEL = { name: 'Name', phone: 'Phone', website: 'Website', address: 'Address', category: 'Category', rating: 'Rating', review_count: 'Review count', business_status: 'Status' };
 const ACT_ICON = { note: NotebookPen, contact: PhoneCall, status: CircleDot, follow_up: CalendarClock, created: UserPlus, deal: CircleDot };
@@ -29,6 +32,12 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
 
   const save = () => ui.attempt(() => api.post('/leads', { businessIds: [b.id], searchId }), 'Saved to your leads').then((ok) => ok && refresh());
   const setStatus = (status) => ui.attempt(() => api.post('/leads/status', { businessIds: [b.id], status, searchId })).then((ok) => ok && refresh());
+  const reviewSource = app.providers.find((x) => x.can?.reviews && x.ready) || null;
+  const loadReviews = async () => {
+    setBusy('reviews');
+    await ui.attempt(() => api.post(`/businesses/${b.id}/reviews`), (r) => (r.reviews ? `Loaded ${r.reviews} recent Google reviews` : 'Google rating updated; this listing has no written reviews'));
+    setBusy(null); refresh();
+  };
   const reanalyze = async () => { setBusy('analyze'); await ui.attempt(() => api.post(`/businesses/${b.id}/analyze`), 'Website analyzed'); setBusy(null); refresh(); };
   const ensureLead = async () => { if (lead) return lead.id; await api.post('/leads', { businessIds: [b.id], searchId }); const d = await reload(true); onChanged?.(); return d.lead.id; };
 
@@ -77,14 +86,17 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
             <section>
               <h3 style={{ marginBottom: 10 }}>Online presence</h3>
               <dl className="facts">
-                <dt>Rating</dt><dd>{b.rating != null ? <><Star size={13} style={{ verticalAlign: -1, color: '#b9770a', fill: '#b9770a' }} /> <b>{b.rating.toFixed(1)}</b> from {fmtNum(b.reviewCount)} review{b.reviewCount === 1 ? '' : 's'}</> : b.reviewCount === 0 ? 'No reviews yet' : <span className="muted">{SOURCE[b.provider]} does not provide ratings or reviews</span>}</dd>
+                <dt>Rating</dt><dd>{b.rating != null ? <><Star size={13} style={{ verticalAlign: -1, color: '#b9770a', fill: '#b9770a' }} /> <b>{b.rating.toFixed(1)}</b>{b.reviewCount != null ? <> from {fmtNum(b.reviewCount)} review{b.reviewCount === 1 ? '' : 's'}</> : null} <span className="muted small">({RATING_FROM[b.ratingSource || b.provider] || 'from the source'})</span></> : b.reviewCount === 0 ? 'No reviews yet' : <span className="muted">No rating found. {SOURCE[b.provider]} does not provide ratings.</span>}
+                  {reviewSource && <div style={{ marginTop: 6 }}><button className="btn sm" onClick={loadReviews} disabled={busy === 'reviews'}><RefreshCw className={busy === 'reviews' ? 'spin' : ''} />{busy === 'reviews' ? 'Checking Google…' : b.reviews?.length ? 'Refresh Google reviews' : 'Get Google rating and reviews'}</button> <span className="muted small">uses {b.hasGoogleRef ? 1 : 2} {reviewSource.name.replace('Google Maps via ', '')} request{b.hasGoogleRef ? '' : 's'}</span></div>}
+                </dd>
+                {Object.keys(b.reviewLinks || {}).length > 0 && <><dt>Review profiles</dt><dd>{Object.entries(b.reviewLinks).map(([site, url]) => <span key={site} style={{ marginRight: 12 }}><ExtLink href={url}>{REVIEW_SITES[site] || site}</ExtLink></span>)}<span className="muted small">linked on the website</span></dd></>}
                 <dt>Website</dt><dd><ConditionBadge id={b.siteCondition} /> {b.analyzedAt && <span className="muted small">analyzed {timeAgo(b.analyzedAt)}</span>}</dd>
                 <dt>Social profiles</dt>
-                <dd>{Object.keys(b.social).length ? PLATFORMS.filter((p) => b.social[p.id]).map((p) => <div key={p.id}><span className="strong">{p.label}</span> <ExtLink href={b.social[p.id]}>{b.social[p.id].replace(/^https:\/\/(www\.)?/, '')}</ExtLink> <span className="muted small">({b.sourceSocial[p.id] ? 'from the listing' : 'linked on the website'})</span></div>) : <span className="muted">None found on the listing{b.analysis?.ok ? ' or the website' : ''}. The business may still have profiles.</span>}</dd>
+                <dd>{Object.keys(b.social).length ? PLATFORMS.filter((p) => b.social[p.id]).map((p) => <div key={p.id}><span className="strong">{p.label}</span> <ExtLink href={b.social[p.id]}>{b.social[p.id].replace(/^https:\/\/(www\.)?/, '')}</ExtLink> <span className="muted small">({VIA[b.socialVia?.[p.id]] || (b.sourceSocial[p.id] ? 'from the listing' : 'linked on the website')})</span></div>) : <span className="muted">None found on the listing{b.analysis?.ok ? ' or the website' : ''}. The business may still have profiles.</span>}</dd>
               </dl>
               {b.reviews?.length > 0 && (
                 <div style={{ marginTop: 12 }}>
-                  <div className="label" style={{ marginBottom: 6 }}>Review excerpts from Google ({b.reviews.length} of {fmtNum(b.reviewCount)})</div>
+                  <div className="label" style={{ marginBottom: 6 }}>Newest Google reviews ({b.reviews.length}{b.reviewCount != null ? ` of ${fmtNum(b.reviewCount)}` : ''})</div>
                   <div className="stack tight">{b.reviews.map((r, i) => <div key={i} className="notice"><div><span className="strong">{r.rating}★</span> <span className="muted small">{r.when || fmtDate(r.publishedAt)}</span><div className="small">{r.text || <span className="muted">No text</span>}</div></div></div>)}</div>
                 </div>
               )}

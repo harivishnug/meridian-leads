@@ -4,8 +4,8 @@ import { api } from '../api.js';
 import { useApp } from '../App.jsx';
 import { Empty, ErrorNote, Loading, NumInput, fmtDate, fmtNum, useLoad, useUI } from '../ui.jsx';
 
-const ORDER = ['google_places', 'osm', 'site_audit', 'pagespeed'];
-const COLORS = ['var(--accent)', '#7fb4a1', '#c9a14a', '#8aa3c2'];
+const BASE_ORDER = ['overture', 'google_places', 'serpapi', 'serper', 'tavily', 'fsq_open', 'osm', 'site_audit', 'pagespeed'];
+const COLORS = ['var(--accent)', '#7fb4a1', '#c9a14a', '#8aa3c2', '#b0705f', '#6f7fb8', '#9a8c5a', '#5c9aa6', '#a989b5'];
 
 export default function Usage() {
   const ui = useUI();
@@ -27,6 +27,8 @@ export default function Usage() {
     await app.reloadSettings(); await reload(true);
   }, 'Budgets saved');
 
+  // Only sources that have actually been used get a column and a colour.
+  const ORDER = BASE_ORDER.filter((id) => data.sources.some((x) => x.id === id && x.allTime > 0));
   const days = [...Array(30)].map((_, i) => new Date(Date.now() - (29 - i) * 864e5).toISOString().slice(0, 10));
   const byDay = Object.fromEntries(days.map((d) => [d, {}]));
   data.daily.forEach((r) => { if (byDay[r.day]) byDay[r.day][r.provider] = r.n; });

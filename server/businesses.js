@@ -17,7 +17,7 @@ export async function saveSettings(userId, patch) {
 }
 
 // ---------- row shaping ----------
-const JSON_COLS = { types: [], reviews: null, hours: null, source_social: {}, social: {}, analysis: null, score_detail: null, tags: [], established: [] };
+const JSON_COLS = { types: [], reviews: null, hours: null, source_social: {}, social: {}, social_extra: {}, social_via: {}, review_links: {}, refs: {}, analysis: null, score_detail: null, tags: [], established: [] };
 export function hydrate(row) {
   if (!row) return null;
   const out = { ...row };
@@ -29,7 +29,7 @@ const lite = (row) => {
   return {
     id: b.id, name: b.name, category: b.category, industry: b.industry_label, industryId: b.industry_id,
     address: b.address, city: b.city, region: b.region, countryCode: b.country_code, foundNear: b.found_near,
-    rating: b.rating, reviewCount: b.review_count, provider: b.provider,
+    rating: b.rating, reviewCount: b.review_count, ratingSource: b.rating_source ?? null, provider: b.provider,
     website: b.website, websiteDomain: b.website_domain, hasWebsite: Boolean(b.has_website), siteCondition: b.site_condition, analysisStatus: b.analysis_status, analyzedAt: b.analyzed_at,
     social: b.social, socialCount: b.social_count, phone: b.phone, email: b.email, mapsUrl: b.maps_url,
     score: b.score, scoreClass: b.score_class, headline: b.score_detail?.headline || null, tags: b.tags,
@@ -45,7 +45,9 @@ const BLANK = {
   provider: null, provider_id: null, dedupe_key: null, name: null, name_key: null, category: null, industry_id: null, industry_label: null, types: null,
   address: null, city: null, region: null, postal_code: null, country_code: null, found_near: null, lat: null, lng: null,
   phone: null, phone_e164: null, email: null, email_source: null, website: null, website_domain: null, maps_url: null,
-  rating: null, review_count: null, reviews: null, latest_review_at: null, business_status: null, open_now: null, hours: null,
+  rating: null, review_count: null, rating_source: null, reviews: null, latest_review_at: null, business_status: null, open_now: null, hours: null,
+  // social_extra: profiles found by enrichment (open data, web search). social_via: where each profile came from.
+  social_extra: '{}', social_via: '{}', social_lookup_at: null, review_links: null, refs: null,
   is_chain: null, brand: null, chain_evidence: null, location_count: null, established: null, start_date: null,
   source_social: null, social: '{}', social_count: 0, has_website: 0, site_condition: 'none',
   analysis: null, analysis_status: 'none', analyzed_at: null, completeness: null, score: null, score_class: null, score_detail: null,
@@ -82,7 +84,9 @@ export async function upsertListing(userId, listing, meta) {
     rating: listing.rating, review_count: listing.reviewCount, reviews: listing.reviews ? JSON.stringify(listing.reviews) : null, latest_review_at: latestReview,
     business_status: listing.businessStatus || null, open_now: listing.openNow == null ? null : listing.openNow ? 1 : 0, hours: listing.hours ? JSON.stringify(listing.hours) : null,
     brand: listing.brand || null, start_date: listing.startDate || null, source_social: JSON.stringify(social),
+    rating_source: listing.rating != null || listing.reviewCount != null ? meta.provider : null,
   };
+  const via = Object.fromEntries(Object.keys(social).map((k) => [k, 'listing']));
   v.completeness = completeness(v, meta.caps);
   const listingEmail = cleanEmail(listing.email);
 
@@ -105,7 +109,8 @@ export async function upsertListing(userId, listing, meta) {
       ...BLANK, ...v, provider: meta.provider, provider_id: listing.providerId, dedupe_key: dk,
       industry_id: meta.industryId || null, industry_label: meta.industryLabel || null, found_near: meta.areaLabel || null,
       email: listingEmail, email_source: listingEmail ? 'listing' : null,
-      social: v.source_social, social_count: Object.keys(social).length,
+      social: v.source_social, social_count: Object.keys(social).length, social_via: JSON.stringify(via),
+      refs: listing.refs ? JSON.stringify(listing.refs) : null,
       has_website: hasWebsite ? 1 : 0, site_condition: hasWebsite ? 'pending' : site?.social ? 'social_only' : 'none',
       first_seen_at: t, last_seen_at: t, source_fetched_at: t,
     };
@@ -124,7 +129,9 @@ export async function upsertListing(userId, listing, meta) {
   for (const [col, val] of Object.entries(v)) {
     if (['name_key', 'completeness', 'source_social'].includes(col)) continue;
     if (val == null) continue;
-    if (!sameSource && existing[col] != null) continue;
+    // A rating the business published on its own website gives way to one from a ratings source.
+    const selfPublished = existing.rating_source === 'website' && ['rating', 'review_count', 'rating_source'].includes(col);
+    if (!sameSource && existing[col] != null && !selfPublished) continue;
     if (String(existing[col] ?? '') !== String(val)) {
       next[col] = val;
       if (TRACKED.includes(col) && existing[col] != null) changes.push([col, String(existing[col]), String(val)]);
@@ -133,6 +140,8 @@ export async function upsertListing(userId, listing, meta) {
   const mergedSocial = { ...parse(existing.social, {}), ...social };
   next.source_social = JSON.stringify({ ...parse(existing.source_social, {}), ...social });
   next.social = JSON.stringify(mergedSocial); next.social_count = Object.keys(mergedSocial).length;
+  next.social_via = JSON.stringify({ ...parse(existing.social_via, {}), ...via });
+  if (listing.refs) next.refs = JSON.stringify({ ...parse(existing.refs, {}), ...listing.refs });
   if ('website' in next) { next.has_website = 1; next.site_condition = 'pending'; next.analysis_status = 'none'; next.analysis = null; next.analyzed_at = null; }
   if (!existing.email && listingEmail) { next.email = listingEmail; next.email_source = 'listing'; }
   if (!existing.industry_id && meta.industryId) { next.industry_id = meta.industryId; next.industry_label = meta.industryLabel; }
@@ -149,17 +158,42 @@ export async function hasReviewGrowth(userId, businessId) {
   return rows.some((r) => Number(r.new_value) > Number(r.old_value));
 }
 
-/** Store a website analysis and fold what it found (social links, email) into the business. */
+/** Store a website analysis and fold what it found (social links, email, published rating, review profiles) into the business. */
 export async function applyAnalysis(userId, businessId, analysis) {
   const row = await C.businesses(userId).get(businessId);
   if (!row) return;
-  const social = { ...(analysis.extracted?.social || {}), ...parse(row.source_social, {}) };
+  const site = analysis.extracted?.social || {};
+  const listing = parse(row.source_social, {});
+  // Precedence: the listing, then the business's own website, then enrichment (open data, web search).
+  const social = { ...parse(row.social_extra, {}), ...site, ...listing };
+  const via = { ...parse(row.social_via, {}) };
+  for (const k of Object.keys(site)) if (!listing[k]) via[k] = 'website';
   const email = row.email || analysis.extracted?.emails?.[0] || null;
-  await C.businesses(userId).update(businessId, {
+  const fields = {
     analysis: JSON.stringify(analysis), analysis_status: 'done', analyzed_at: analysis.fetchedAt, site_condition: analysis.condition,
-    has_website: analysis.socialOnly ? 0 : 1, social: JSON.stringify(social), social_count: Object.keys(social).length,
+    has_website: analysis.socialOnly ? 0 : 1, social: JSON.stringify(social), social_count: Object.keys(social).length, social_via: JSON.stringify(via),
     email, email_source: row.email ? row.email_source : email ? 'website' : null,
-  });
+    review_links: JSON.stringify(analysis.extracted?.reviewLinks || {}),
+  };
+  const published = analysis.extracted?.rating;
+  if (published && (row.rating == null || row.rating_source === 'website')) {
+    fields.rating = published.value; fields.review_count = published.count; fields.rating_source = 'website';
+  }
+  await C.businesses(userId).update(businessId, fields);
+}
+
+/** Add social profiles found by enrichment. Never replaces a profile that is already known. Returns how many were added. */
+export async function addSocial(userId, businessId, found, source) {
+  const row = await C.businesses(userId).get(businessId);
+  if (!row) return 0;
+  const social = parse(row.social, {}), extra = parse(row.social_extra, {}), via = parse(row.social_via, {});
+  let added = 0;
+  for (const [platform, url] of Object.entries(found)) {
+    if (!url || social[platform]) continue;
+    social[platform] = url; extra[platform] = url; via[platform] = source; added++;
+  }
+  if (added) await C.businesses(userId).update(businessId, { social: JSON.stringify(social), social_extra: JSON.stringify(extra), social_via: JSON.stringify(via), social_count: Object.keys(social).length });
+  return added;
 }
 
 // ---------- scoring ----------
@@ -343,7 +377,8 @@ export async function businessDetail(userId, id) {
     id: b.id, provider: b.provider, providerId: b.provider_id, name: b.name, category: b.category, industry: b.industry_label, types: b.types,
     address: b.address, city: b.city, region: b.region, postalCode: b.postal_code, countryCode: b.country_code, foundNear: b.found_near, lat: b.lat, lng: b.lng,
     phone: b.phone, phoneE164: b.phone_e164, email: b.email, emailSource: b.email_source, website: b.website, websiteDomain: b.website_domain, mapsUrl: b.maps_url,
-    rating: b.rating, reviewCount: b.review_count, reviews: b.reviews, latestReviewAt: b.latest_review_at,
+    rating: b.rating, reviewCount: b.review_count, ratingSource: b.rating_source ?? null, reviews: b.reviews, latestReviewAt: b.latest_review_at,
+    reviewLinks: b.review_links || {}, socialVia: b.social_via || {}, hasGoogleRef: Boolean(b.refs?.google),
     businessStatus: b.business_status, openNow: b.open_now == null ? null : Boolean(b.open_now), hours: b.hours,
     isChain: Boolean(b.is_chain), chainEvidence: b.chain_evidence, locationCount: b.location_count, established: b.established, completeness: b.completeness,
     social: b.social, sourceSocial: b.source_social, hasWebsite: Boolean(b.has_website), siteCondition: b.site_condition, analysisStatus: b.analysis_status, analyzedAt: b.analyzed_at, analysis: b.analysis,

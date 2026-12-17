@@ -35,7 +35,7 @@ function SourceCard({ p }) {
   return (
     <div className="panel">
       <div className="panel-head">
-        <div className="row wrap"><h2>{p.name}</h2><span className={`badge ${tone}`}><span className="dot" />{statusText}</span><span className="badge neutral">{p.kind === 'search' ? 'Business search' : 'Website enrichment'}</span></div>
+        <div className="row wrap"><h2>{p.name}</h2><span className={`badge ${tone}`}><span className="dot" />{statusText}</span><span className="badge neutral">{p.kind === 'search' ? 'Business search' : p.id === 'pagespeed' ? 'Website enrichment' : 'Lead enrichment'}</span></div>
         <Switch checked={p.enabled} disabled={busy != null || (p.requiresKey && !p.hasSecret)} onChange={(v) => save({ enabled: v })}>{p.enabled ? 'On' : 'Off'}</Switch>
       </div>
       <div className="panel-body grid c2" style={{ alignItems: 'start', gap: 24 }}>
@@ -74,7 +74,7 @@ export default function DataSources() {
   const app = useApp();
   return (
     <div className="page" style={{ maxWidth: 1200 }}>
-      <div className="page-head"><div><h1>Data sources</h1><p>Meridian only uses official APIs and open data. It does not scrape Google Maps pages, sign in to anything, or work around CAPTCHAs. Sources are independent, and you can choose one per search.</p></div></div>
+      <div className="page-head"><div><h1>Data sources</h1><p>Out of the box Meridian uses open data and official APIs only, with no key or card: Overture Maps for listings, each business’s own website for social links and published ratings, and Foursquare open data for handles. Google ratings are optional: add a free SerpApi or Serper key for them. Those two are third-party services that collect Google’s public results, so they stay off until you choose to add a key.</p></div></div>
       <div className="stack loose">{app.providers.map((p) => <SourceCard key={p.id} p={p} />)}</div>
     </div>
   );

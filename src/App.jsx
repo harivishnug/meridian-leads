@@ -224,7 +224,7 @@ function AuthScreen({ registrationOpen, notice, onDone }) {
             </figcaption>
           </figure>
         </div>
-        <div className="auth-foot"><ShieldCheck /> Business data from official APIs and open data only. Nothing is scraped behind logins or CAPTCHAs.</div>
+        <div className="auth-foot"><ShieldCheck /> Open data and official APIs by default. Optional third-party sources stay off until you add a key.</div>
       </aside>
       <main className="auth-main">
         <form className="auth-form" onSubmit={submit}>

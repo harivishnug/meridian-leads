@@ -27,6 +27,8 @@ const COLUMNS = [
   ['Website weaknesses', (b) => (b.analysis?.weaknesses || []).join('; '), 50],
   ...PLATFORMS.map((p) => [p.label, (b) => b.social?.[p.id] || null, 30]),
   ['Rating', (b) => b.rating, 8], ['Review count', (b) => b.review_count, 12],
+  ['Rating source', (b) => (b.rating == null ? null : { google_places: 'Google', serpapi: 'Google Maps via SerpApi', serper: 'Google Maps via Serper', website: 'Published on own website' }[b.rating_source || b.provider] || b.rating_source || null), 24],
+  ['Review profiles', (b) => Object.values(b.review_links || {}).join(' ') || null, 40],
   ['Lead score', (b) => b.score, 10], ['Classification', (b) => (b.score_class ? classLabel(b.score_class) : null), 24], ['Why', (b) => b.score_detail?.headline, 60],
   ['Qualified', (b) => (b.qualified === undefined ? null : b.qualified == null ? 'Pending' : b.qualified ? 'Yes' : 'No'), 10],
   ['Lead status', (b) => (b.lead_status ? statusLabel(b.lead_status) : null), 16], ['Tags', (b) => (b.tags || []).join(', '), 20],
