@@ -3,7 +3,6 @@ import { encrypt, decrypt, maskSecret } from '../auth.js';
 import { fetchRetry, ProviderError, Throttle } from '../http.js';
 import { log } from '../log.js';
 import { IS_TEST } from '../config.js'; // tests never reach an external dataset unless they switch one on
-import { googlePlaces } from './google.js';
 import { osm } from './osm.js';
 import { overture } from './overture.js';
 import { serpapi, serper } from './serp.js';
@@ -57,7 +56,7 @@ export const pagespeed = {
 // Order matters: "Automatic" picks the first ready search source. Overture needs no key and no shared server.
 // Each source may also declare abilities in `can`: ratings (Google ratings for a search), reviews (review text on demand),
 // webLookup (web search for missing profiles), socialMatch (handles from an open dataset).
-export const PROVIDERS = [googlePlaces, overture, serpapi, serper, osm, pagespeed, tavily, fsqOpen];
+export const PROVIDERS = [overture, serpapi, serper, osm, pagespeed, tavily, fsqOpen];
 export const getProvider = (id) => PROVIDERS.find((p) => p.id === id) || null;
 
 /** A user's stored configuration for a provider, with env fallback for the key. */

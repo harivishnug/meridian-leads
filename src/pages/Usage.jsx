@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { useApp } from '../App.jsx';
 import { Empty, ErrorNote, Loading, NumInput, fmtDate, fmtNum, useLoad, useUI } from '../ui.jsx';
 
-const BASE_ORDER = ['overture', 'google_places', 'serpapi', 'serper', 'tavily', 'fsq_open', 'osm', 'site_audit', 'pagespeed'];
+const BASE_ORDER = ['overture', 'serpapi', 'serper', 'tavily', 'fsq_open', 'osm', 'site_audit', 'pagespeed'];
 const COLORS = ['var(--accent)', '#7fb4a1', '#c9a14a', '#8aa3c2', '#b0705f', '#6f7fb8', '#9a8c5a', '#5c9aa6', '#a989b5'];
 
 export default function Usage() {
@@ -12,18 +12,16 @@ export default function Usage() {
   const app = useApp();
   const { data, error, loading, reload } = useLoad(() => api.get('/usage'), []);
   const [budgets, setBudgets] = useState({});
-  const [costs, setCosts] = useState({});
   useEffect(() => {
     if (!data) return;
     setBudgets(Object.fromEntries(data.sources.map((s) => [s.id, s.budget])));
-    setCosts(Object.fromEntries(data.sources.map((s) => [s.id, s.costPer1000])));
   }, [data]);
   if (error) return <div className="page"><ErrorNote error={error} retry={reload} /></div>;
   if (loading && !data) return <div className="page"><Loading /></div>;
 
-  const dirty = data.sources.some((s) => (budgets[s.id] ?? 0) !== s.budget || (costs[s.id] ?? 0) !== s.costPer1000);
+  const dirty = data.sources.some((s) => (budgets[s.id] ?? 0) !== s.budget);
   const save = () => ui.attempt(async () => {
-    await api.put('/settings', { budgets: Object.fromEntries(Object.entries(budgets).map(([k, v]) => [k, v || 0])), costs: { ...app.settings.costs, google_places: costs.google_places || 0 } });
+    await api.put('/settings', { budgets: Object.fromEntries(Object.entries(budgets).map(([k, v]) => [k, v || 0])) });
     await app.reloadSettings(); await reload(true);
   }, 'Budgets saved');
 
@@ -42,12 +40,12 @@ export default function Usage() {
 
   return (
     <div className="page" style={{ maxWidth: 1200 }}>
-      <div className="page-head"><div><h1>Usage and budgets</h1><p>Every request Meridian makes on your behalf is counted here. Set a monthly budget per source and searches stop when it is reached, so a large search cannot run up an unexpected bill.</p></div></div>
+      <div className="page-head"><div><h1>Usage and budgets</h1><p>Every request Meridian makes on your behalf is counted here. Every source is free. Set a monthly budget per source and searches stop when it is reached, so one large search cannot use up a free plan.</p></div></div>
       <div className="stack loose">
         <div className="panel">
           <div className="panel-head"><h2>This month</h2><span className="muted small">Since {fmtDate(data.monthStart)}</span></div>
           <div className="table-wrap"><table className="t">
-            <thead><tr><th>Source</th><th className="num">Used this month</th><th style={{ width: 220 }}>Against budget</th><th>Monthly budget</th><th>Cost per 1,000</th><th className="num">Estimated cost</th><th className="num">All time</th></tr></thead>
+            <thead><tr><th>Source</th><th className="num">Used this month</th><th style={{ width: 220 }}>Against budget</th><th>Monthly budget</th><th className="num">All time</th></tr></thead>
             <tbody>{data.sources.map((s) => {
               const pct = s.budget ? Math.min(100, (s.usedThisMonth / s.budget) * 100) : 0;
               return (
@@ -56,15 +54,13 @@ export default function Usage() {
                   <td className="num">{fmtNum(s.usedThisMonth)}{s.freeAllowance ? <div className="small muted">{fmtNum(s.freeLeft)} free left</div> : null}</td>
                   <td>{s.budget ? <><div className={`progress ${pct >= 100 ? 'bad' : pct >= 80 ? 'warn' : ''}`}><i style={{ width: `${pct}%` }} /></div><div className="small muted num" style={{ marginTop: 3 }}>{fmtNum(s.remaining)} left</div></> : <span className="muted">No limit</span>}</td>
                   <td>{s.id === 'site_audit' ? <span className="muted">Not limited</span> : <NumInput className="input sm" style={{ width: 110 }} step={100} placeholder="No limit" value={budgets[s.id] || null} onChange={(v) => setBudgets({ ...budgets, [s.id]: v || 0 })} />}</td>
-                  <td>{s.id === 'google_places' ? <div className="row"><span className="muted">$</span><NumInput className="input sm" style={{ width: 80 }} step={0.5} value={costs[s.id] ?? null} onChange={(v) => setCosts({ ...costs, [s.id]: v || 0 })} /></div> : <span className="muted">Free</span>}</td>
-                  <td className="num">{s.costPer1000 ? `$${s.estimatedCost.toFixed(2)}` : '—'}</td>
                   <td className="num">{fmtNum(s.allTime)}</td>
                 </tr>
               );
             })}</tbody>
           </table></div>
           <div className="panel-body row between wrap" style={{ borderTop: '1px solid var(--line)' }}>
-            <span className="help" style={{ maxWidth: '80ch' }}>Google gives 1,000 free Places requests a month for the contact and rating data Meridian uses, then bills the rate shown. A budget of 1,000 stops searches before any charge, which is the default. The cost column counts only requests beyond the free 1,000; Google’s own billing page is the exact figure.</span>
+            <span className="help" style={{ maxWidth: '80ch' }}>No source here needs a payment card, so nothing can be charged. Default budgets match each free plan: 250 SerpApi searches and 1,000 Tavily lookups a month, and 2,500 Serper credits in total.</span>
             <button className="btn primary" disabled={!dirty} onClick={save}>Save budgets</button>
           </div>
         </div>

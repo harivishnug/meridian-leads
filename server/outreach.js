@@ -31,8 +31,11 @@ function observations(b) {
   return out;
 }
 
+// Sources whose ratings and listings come from Google Maps.
+const GOOGLE = new Set(['serpapi', 'serper']);
+
 function hook(b) {
-  const src = b.provider === 'google_places' ? 'Google' : null;
+  const src = GOOGLE.has(b.ratingSource || b.provider) ? 'Google' : null;
   if (src && b.reviewCount >= 20 && b.rating >= 4.3) return `You clearly look after your customers: ${b.reviewCount} ${src} reviews at ${b.rating.toFixed(1)} stars says a lot.`;
   if (src && b.reviewCount >= 5 && b.rating >= 4) return `Your ${src} reviews (${b.rating.toFixed(1)} stars from ${b.reviewCount}) are great.`;
   return null;
@@ -58,7 +61,7 @@ export function generateOutreach(b, sender = {}) {
     : `${praise ? 'Open with their reputation, then contrast it with ' : 'Lead with '}${top[0].id === 'no_site' ? 'the missing website' : top[0].id === 'social_only' ? 'relying on a social page instead of a website' : top[0].id === 'down' ? 'the website being down (open it in your own browser first to confirm; the check ran from this server)' : `what the website is missing (${joinAnd(top.map((o) => o.fix))})`}. Offer a few concrete ideas rather than a sales call.`;
 
   const opening = 'Hi there,';
-  const intro = `I came across ${who}${b.provider === 'google_places' ? ' on Google Maps' : ''}.`;
+  const intro = `I came across ${who}${GOOGLE.has(b.provider) ? ' on Google Maps' : ''}.`;
   const offer = generic ? `${pitch}, and I’d be glad to share a few ideas for your site if that’s useful.` : `${pitch}, and I’d be happy to put together a few ideas for ${fixes}, with no obligation.`;
 
   const coldEmail = {

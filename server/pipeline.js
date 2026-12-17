@@ -2,7 +2,7 @@
 // Listing retrieval and website analysis run concurrently; analysis never blocks the listing stage.
 import { C, now, parse, newId, batch, deleteTree, hashId } from './store.js';
 import { log, recordUsage, usageThisMonth } from './log.js';
-import { normalizeConfig, describeConfig, FREE_ALLOWANCE, billableRequests } from '../shared/constants.js';
+import { normalizeConfig, describeConfig, FREE_ALLOWANCE } from '../shared/constants.js';
 import { taxonomyLabel } from '../shared/taxonomy.js';
 import { resolveAreas } from './geo.js';
 import { sleep } from './http.js';
@@ -20,7 +20,7 @@ const LOOKUP_ORDER = ['tavily', 'serper', 'serpapi'];
 const capsFor = (provider, ratingsVia) => ({ ...provider.capabilities, ratings: provider.capabilities.ratings ? true : ratingsVia ? 'late' : false });
 
 const jobs = new Map(); // searchId -> { controller, progress }
-const FATAL = new Set(['invalid_key', 'api_disabled', 'billing', 'key_restricted', 'quota', 'missing_key', 'budget']);
+const FATAL = new Set(['invalid_key', 'api_disabled', 'key_restricted', 'quota', 'missing_key', 'budget']);
 const RESUMABLE = new Set(['cancelled', 'interrupted', 'partial', 'failed']);
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 
@@ -67,11 +67,10 @@ async function buildPlan(userId, rawConfig) {
 /** What a search will do, without running it. */
 export async function previewSearch(userId, rawConfig) {
   const { config, provider, areas, mine: tasks, rated, ratings, lookup, caps, warnings } = await buildPlan(userId, rawConfig);
-  const settings = await getSettings(userId);
   const left = await budgetLeft(userId, provider.id);
   const used = await monthUsage(userId, provider.id);
   const free = FREE_ALLOWANCE[provider.id] || 0;
-  const maxRequests = provider.id === 'google_places' ? tasks.length * 3 : tasks.length;
+  const maxRequests = tasks.length;
   if (maxRequests > left) warnings.push(`This search may need up to ${maxRequests} requests but only ${Math.max(0, left)} remain in this month’s budget for ${provider.name}. It will stop when the budget is reached.`);
   if (provider.id === 'osm' && areas.some((a) => a.kind === 'state' || a.kind === 'country')) {
     warnings.push('Whole regions and countries are very heavy requests for OpenStreetMap’s free public servers, which are shared and often busy or time out. Choosing cities gives much more reliable results.');
@@ -93,9 +92,8 @@ export async function previewSearch(userId, rawConfig) {
     ratingsMode: caps.ratings === true ? 'native' : caps.ratings ? 'enriched' : 'none', extras,
     areas: areas.map((a) => ({ label: a.label, kind: a.kind, radiusKm: a.radiusKm })),
     queryCount: tasks.length, queries: tasks.slice(0, 40).map((t) => t.label),
-    maxRequests, maxRecords: provider.id === 'google_places' ? tasks.length * provider.capabilities.perQueryCap : null,
+    maxRequests,
     resultCap: config.options.maxResults,
-    estimatedCost: Math.round(billableRequests(used, maxRequests, free) * (Number(settings.costs[provider.id]) || 0) / 10) / 100,
     freeAllowance: free || null, usedThisMonth: free ? used : null,
     canEstimate: Boolean(provider.capabilities.estimate),
     analysis, pagespeed: (await providerConfig(userId, 'pagespeed')).enabled,

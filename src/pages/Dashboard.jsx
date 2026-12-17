@@ -59,8 +59,8 @@ export default function Dashboard() {
   if (loading && !data) return <div className="page"><Loading /></div>;
   const t = data.totals, s = data.setup;
   const steps = [
-    { done: s.anySourceReady, label: 'A data source is switched on', hint: 'OpenStreetMap works without a key.', to: '/sources', cta: 'Data sources' },
-    { done: s.googleReady, label: 'Connect Google Places for ratings and reviews', hint: 'Optional, needs your own Google API key.', to: '/sources', cta: 'Add key' },
+    { done: s.anySourceReady, label: 'A data source is switched on', hint: 'Overture Maps works without a key.', to: '/sources', cta: 'Data sources' },
+    { done: s.ratingsReady, label: 'Add a free key for Google ratings and reviews', hint: 'Optional. SerpApi or Serper, no card needed.', to: '/sources', cta: 'Add key' },
     { done: s.senderSet, label: 'Add your name and studio for outreach drafts', hint: 'Used to sign generated messages.', to: '/settings', cta: 'Settings' },
     { done: t.searches > 0, label: 'Run your first search', hint: 'Pick a country, an area and an industry.', to: '/search/new', cta: 'New search' },
     { done: t.savedLeads > 0, label: 'Save a lead to your pipeline', hint: 'From any search result.', to: t.searches ? '/searches' : '/search/new', cta: 'Find leads' },

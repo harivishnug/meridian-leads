@@ -7,8 +7,8 @@ import { ClassBadge, ConditionBadge, ErrorNote, ExtLink, Field, Loading, StatusS
 import { PLATFORMS, SITE_CONDITIONS, classLabel, platformLabel } from '../../shared/constants.js';
 
 const VERDICT = { good: [CircleCheck, 'v-good'], warn: [TriangleAlert, 'v-warn'], bad: [CircleX, 'v-bad'], unknown: [CircleHelp, 'v-unknown'] };
-const SOURCE = { google_places: 'Google Places API', osm: 'OpenStreetMap', overture: 'Overture Maps', serpapi: 'Google Maps (via SerpApi)', serper: 'Google Maps (via Serper)' };
-const RATING_FROM = { google_places: 'from Google', serpapi: 'from Google Maps, via SerpApi', serper: 'from Google Maps, via Serper', website: 'published on the business’s own website, not independently checked' };
+const SOURCE = { osm: 'OpenStreetMap', overture: 'Overture Maps', serpapi: 'Google Maps (via SerpApi)', serper: 'Google Maps (via Serper)' };
+const RATING_FROM = { serpapi: 'from Google Maps, via SerpApi', serper: 'from Google Maps, via Serper', website: 'published on the business’s own website, not independently checked' };
 const VIA = { listing: 'from the listing', website: 'linked on the website', foursquare: 'from Foursquare open data, Dec 2024', web_search: 'found by web search, name matches', web_search_likely: 'found by web search, check it is the right business' };
 const REVIEW_SITES = { google: 'Google', yelp: 'Yelp', trustpilot: 'Trustpilot', tripadvisor: 'Tripadvisor', bbb: 'Better Business Bureau', houzz: 'Houzz', angi: 'Angi', homeadvisor: 'HomeAdvisor', thumbtack: 'Thumbtack', nextdoor: 'Nextdoor', checkatrade: 'Checkatrade', trustatrader: 'TrustATrader' };
 const STATUS_TEXT = { OPERATIONAL: 'Operating', CLOSED_TEMPORARILY: 'Temporarily closed', CLOSED_PERMANENTLY: 'Permanently closed' };
@@ -74,7 +74,7 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
                 <dt>Phone</dt><dd>{b.phone ? <a href={`tel:${b.phoneE164 || b.phone}`}>{b.phone}</a> : <span className="muted">Not available</span>}</dd>
                 <dt>Email</dt><dd>{b.email ? <><a href={`mailto:${b.email}`}>{b.email}</a> <span className="muted small">(from the {b.emailSource === 'website' ? 'business website' : 'listing'})</span></> : <span className="muted">No public email found</span>}</dd>
                 <dt>Website</dt><dd>{b.website ? <ExtLink href={b.website}>{b.website}</ExtLink> : <span className="muted">{b.siteCondition === 'social_only' ? 'Uses a social page instead of a website' : 'None on the listing'}</span>}</dd>
-                <dt>Listing</dt><dd className="row wrap">{b.mapsUrl && <ExtLink href={b.mapsUrl}>{b.provider === 'osm' ? 'View on OpenStreetMap' : 'View on Google Maps'}</ExtLink>}{b.provider !== 'google_places' && <ExtLink href={mapsSearch}>Look up on Google Maps</ExtLink>}</dd>
+                <dt>Listing</dt><dd className="row wrap">{b.mapsUrl && <ExtLink href={b.mapsUrl}>{b.provider === 'osm' ? 'View on OpenStreetMap' : 'View on Google Maps'}</ExtLink>}<ExtLink href={mapsSearch}>Look up on Google Maps</ExtLink></dd>
                 <dt>Operating status</dt><dd>{b.businessStatus ? STATUS_TEXT[b.businessStatus] || b.businessStatus : <span className="muted">Not reported by {SOURCE[b.provider]}</span>}{b.openNow != null && <span className="muted"> ({b.openNow ? 'open now' : 'closed right now'})</span>}</dd>
                 {b.hours && <><dt>Opening hours</dt><dd className="small">{b.hours.map((h, i) => <div key={i}>{h}</div>)}</dd></>}
                 <dt>Ownership</dt><dd>{b.isChain ? <>Likely a chain <span className="muted">({b.chainEvidence})</span></> : 'No sign of a chain'}</dd>

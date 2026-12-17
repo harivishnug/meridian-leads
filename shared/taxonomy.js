@@ -1,7 +1,7 @@
 // Industry taxonomy. Each subcategory carries:
-//   phrase – the text query used with keyword-based providers (Google Places)
+//   phrase – the text query used with keyword-based providers (Google Maps via SerpApi or Serper)
 //   osm    – OpenStreetMap tag filters ("key=value", or "name~regex" where no tag exists)
-//   gtype  – Google Places primary type, where one maps cleanly
+//   gtype  – Google's place type, where one maps cleanly (kept for reference; no current source uses it)
 // `fit` (0–1) is how well the industry suits custom website work; it feeds the suitability score.
 
 const cat = (id, label, fit, subs) => ({

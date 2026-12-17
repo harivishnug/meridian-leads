@@ -4,7 +4,7 @@ import { log } from './log.js';
 import * as auth from './auth.js';
 import * as geo from './geo.js';
 import { TAXONOMY } from '../shared/taxonomy.js';
-import { normalizeConfig, DEFAULT_SETTINGS, LEAD_STATUSES, FREE_ALLOWANCE, billableRequests } from '../shared/constants.js';
+import { normalizeConfig, DEFAULT_SETTINGS, LEAD_STATUSES, FREE_ALLOWANCE } from '../shared/constants.js';
 import { listProviders, saveProviderConfig, validateProvider, PROVIDERS } from './providers/index.js';
 import * as pipeline from './pipeline.js';
 import { queryBusinesses, businessDetail, setTags, allTags, getSettings, saveSettings } from './businesses.js';
@@ -164,9 +164,9 @@ api.get('/usage', h(async (req, res) => {
     ...PROVIDERS.map((p) => ({ id: p.id, name: p.name, unit: p.id === 'pagespeed' ? 'analyses' : 'requests' })),
     { id: 'site_audit', name: 'Website analyzer (built in)', unit: 'websites analyzed' },
   ].map((s) => {
-    const used = month[s.id] || 0, budget = Number(settings.budgets[s.id]) || 0, rate = Number(settings.costs[s.id]) || 0;
+    const used = month[s.id] || 0, budget = Number(settings.budgets[s.id]) || 0;
     const free = FREE_ALLOWANCE[s.id] || 0;
-    return { ...s, usedThisMonth: used, allTime: allTime[s.id] || 0, budget, remaining: budget ? Math.max(0, budget - used) : null, costPer1000: rate, freeAllowance: free, freeLeft: free ? Math.max(0, free - used) : null, estimatedCost: rate ? Math.round(billableRequests(0, used, free) * rate / 10) / 100 : 0 };
+    return { ...s, usedThisMonth: used, allTime: allTime[s.id] || 0, budget, remaining: budget ? Math.max(0, budget - used) : null, freeAllowance: free, freeLeft: free ? Math.max(0, free - used) : null };
   });
   const since = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
   const daily = (await C.usageDays(uid).query({ where: [['day', '>=', since]], orderBy: [['day', 'asc']] }))
@@ -221,7 +221,7 @@ api.get('/dashboard', h(async (req, res) => {
     recentSearches: await pipeline.listSearches(uid, 6),
     topProspects: (await queryBusinesses(uid, { saved: 'no', minScore: 60, sort: 'score', dir: 'desc', pageSize: 8 })).rows,
     setup: {
-      googleReady: providers.find((p) => p.id === 'google_places')?.ready || false,
+      ratingsReady: providers.some((p) => p.can?.ratings && p.ready),
       anySourceReady: providers.some((p) => p.kind === 'search' && p.ready),
       senderSet: Boolean(settings.sender.name),
     },

@@ -5,9 +5,9 @@ import { industryFit } from '../shared/taxonomy.js';
 const clamp = (v) => Math.max(0, Math.min(1, v));
 // Lower-case a sentence start for use mid-sentence, leaving proper nouns and acronyms alone.
 const lc = (s) => (/^(Facebook|Instagram|LinkedIn|YouTube|TikTok|X |Pinterest|Google|OpenStreetMap|[A-Z]{2,})/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
-const SOURCE = { google_places: 'Google', osm: 'OpenStreetMap', overture: 'Overture Maps', serpapi: 'Google', serper: 'Google' };
+const SOURCE = { osm: 'OpenStreetMap', overture: 'Overture Maps', serpapi: 'Google', serper: 'Google' };
 // Where a rating came from, as it should read in a sentence.
-const RATING_FROM = { google_places: 'Google', serpapi: 'Google', serper: 'Google', website: 'self-published' };
+const RATING_FROM = { serpapi: 'Google', serper: 'Google', website: 'self-published' };
 
 /** Signals that a business has been around for a while. Each is tied to observed data. */
 export function establishedSignals(b, analysis) {

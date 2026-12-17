@@ -5,7 +5,7 @@ score them, and work them through a small CRM.
 
 You pick a country, areas and industries, set filters **before** the search runs, and Meridian:
 
-1. retrieves business listings from a data source (Google Places or OpenStreetMap),
+1. retrieves business listings from a free data source (Overture Maps by default),
 2. drops everything that fails the listing-level filters (location, name, reviews, rating, website presence, phone, status),
 3. analyzes the website of each business that is still in the running,
 4. applies the website, social and contact filters,
@@ -25,9 +25,9 @@ Open http://localhost:5173 and run a search. With `REQUIRE_LOGIN=false` (the def
 
 Just want to look around before creating a Firebase project? `STORE=memory npm run dev` keeps everything in RAM (lost when you stop it).
 
-The default data source is **Overture Maps**: free, no account and no card. Google Maps data
-(ratings and review counts) is optional and needs a Google Cloud billing account, so you can skip
-it. See [Data sources](#data-sources).
+The default data source is **Overture Maps**: free, no account and no card. Google ratings and
+review counts are optional and come through a free SerpApi or Serper key (no card). See
+[Data sources](#data-sources).
 
 ### Production
 
@@ -114,19 +114,17 @@ Copy `.env.example` to `.env`. Every variable is optional in development.
 | `FIREBASE_WEB_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_AUTH_DOMAIN` | none | The web app's Firebase settings, handed to the browser for sign-in. Only with `REQUIRE_LOGIN=true`. Auth domain defaults to `<project>.firebaseapp.com`. |
 | `STORE` | `firestore` | `memory` keeps everything in RAM (trials and tests only). |
 | `OVERPASS_ENDPOINTS` | public servers | Comma-separated Overpass API URLs. Point this at your own instance for heavy use. |
-| `GOOGLE_PLACES_API_KEY` | none | Optional alternative to entering the key in the app. A key saved in the app wins. |
-| `PAGESPEED_API_KEY` | none | Same, for PageSpeed Insights. |
+| `PAGESPEED_API_KEY` | none | Optional alternative to entering the key in the app. A key saved in the app wins. |
 
 ## Data sources
 
-Meridian uses official APIs and open data only. It does not scrape Google Maps pages, sign in to
+Every source is free and none needs a payment card. Out of the box Meridian uses open data only. It does not scrape Google Maps pages, sign in to
 anything, or bypass CAPTCHAs or other access controls. Providers are modules under
 `server/providers/`; each one exposes `plan`, `search`, `validate` and a capability list, so a new
 provider can be added without touching the pipeline.
 
 | Source | Key needed | Gives you | Limits to know |
 |---|---|---|---|
-| **Google Places API (New)** | Yes, your own | Name, address, phone, website, rating, review count, opening status, optional review excerpts | 60 results per query. Meridian runs one query per area and search phrase and can split an area into 9 cells ("deep coverage"). Billed by Google. |
 | **Overture Maps** (default) | No | Name, address, phone, website, email, social links, brand, open/closed status | Open dataset of about 70 million places, queried in-process with DuckDB, so no shared server can be busy. No ratings or reviews. Strongest in the US and Europe. A city search takes 15 to 60 seconds. The first search downloads a small DuckDB extension. |
 | **Business websites** (built in) | No | Social profiles (links and schema.org `sameAs`), a rating the business publishes about itself, links to its Google, Yelp, BBB and other review profiles | Free and unlimited. In a 240-business test, 25% had an Instagram link and 4% a published rating. A published rating is the business's own claim and is labelled as such. |
 | **Foursquare open places** (on by default) | No | Instagram, X and Facebook handles and emails, matched to found businesses by phone or name and location | Public December 2024 snapshot. Only about 1% of places carry an Instagram handle. City, postal-code and custom areas only. |
@@ -137,19 +135,9 @@ provider can be added without touching the pipeline.
 | **PageSpeed Insights** (optional) | Optional | Measured mobile performance for each analyzed website | Adds 10 to 30 seconds per website. |
 | **Website analyzer** (built in) | No | The findings described below | Fetches the homepage, at most one contact page, and up to 8 internal links per site. |
 
-### Setting up Google Places
-
-1. In Google Cloud Console, create or choose a project with billing enabled.
-2. Under *APIs & Services → Library*, enable **Places API (New)**.
-3. Under *APIs & Services → Credentials*, create an API key.
-4. Restrict the key to Places API (New). For a server, restrict by IP address, not HTTP referrer.
-5. In Meridian, open **Data sources**, paste the key, and choose **Save and test**.
-
-Google gives 1,000 free requests a month for the fields Meridian needs (phone, website, rating), then bills about $35 per 1,000. The monthly budget under **Usage and budgets** defaults to 1,000, so searches stop before any charge. Raise it only if you accept paying.
-
 ### Ratings, reviews and Instagram without a card
 
-Google's own API needs a billing account, and no official free API offers ratings (Yelp is trial-only, Foursquare
+Google's own Places API needs a billing account, so Meridian does not include it. No official free API offers ratings (Yelp is trial-only, Foursquare
 charges for ratings, Google's Custom Search API is closed to new users). What Meridian does instead:
 
 1. **Reads each business's website** for a published rating and for social profiles. Always on.
@@ -218,7 +206,7 @@ server/
   outreach.js     Message drafts built from recorded findings
   exporter.js     CSV, Excel and JSON exports
   geo.js          Countries, regions, cities, geocoding
-  providers/      Google Places, Overture Maps, OpenStreetMap, PageSpeed Insights
+  providers/      Overture Maps, SerpApi, Serper, OpenStreetMap, PageSpeed Insights, Tavily, Foursquare open places
   tests/          Unit tests and an end-to-end API test
 shared/           Filter schema, taxonomy and constants used by both sides
 src/              React web app (src/firebase.js: Firebase sign-in)

@@ -69,20 +69,17 @@ export const WEBSITE_CONDITIONS = [
   { id: 'old_copyright', label: 'Outdated copyright year', method: 'measured' },
 ];
 
-/** Requests per month a provider gives away before billing starts (Google Places Text Search, Enterprise tier). */
-export const FREE_ALLOWANCE = { google_places: 1000, serpapi: 250, tavily: 1000 };
-/** Requests from `add` that would be billed, given `used` so far this month. */
-export const billableRequests = (used, add, free) => Math.max(0, used + add - Math.max(free, used));
+/** Free requests per month on each service's free plan. No source Meridian uses needs a payment card. */
+export const FREE_ALLOWANCE = { serpapi: 250, tavily: 1000 };
 
 export const DEFAULT_SETTINGS = {
   weights: DEFAULT_WEIGHTS,
   sender: { name: '', studio: '', website: '', email: '', phone: '', pitch: 'I design and build websites for local businesses' },
   analysis: { cacheDays: 14, concurrency: 4, checkBrokenLinks: true, respectRobots: true },
   defaults: { radiusKm: 15, unit: 'km', maxResults: 300, currency: 'USD' },
-  // Google's monthly free allowance for the Places requests Meridian makes is 1,000, so that is the default hard stop.
+  // Default budgets are each service's free allowance, so a search stops before a free plan runs out.
   // serper's 2,500 free credits are a one-off allowance, so its default budget is that total rather than a monthly figure.
-  budgets: { google_places: FREE_ALLOWANCE.google_places, pagespeed: 2000, osm: 0, serpapi: FREE_ALLOWANCE.serpapi, serper: 2500, tavily: FREE_ALLOWANCE.tavily },
-  costs: { google_places: 35 },
+  budgets: { pagespeed: 2000, osm: 0, serpapi: FREE_ALLOWANCE.serpapi, serper: 2500, tavily: FREE_ALLOWANCE.tavily },
 };
 
 export function defaultSearchConfig() {
@@ -98,7 +95,7 @@ export function defaultSearchConfig() {
     business: { nameContains: '', category: '', phone: 'any', email: 'any', address: 'any', status: 'any', ownership: 'any', maxLocations: null, established: false, minCompleteness: 0 },
     contact: { form: 'any', minMethods: 0 },
     score: { min: 0 },
-    options: { analyzeWebsites: true, coverage: 'standard', maxResults: 300, onlyNew: false },
+    options: { analyzeWebsites: true, maxResults: 300, onlyNew: false },
     // Extra data added to what the main source returns. ratings: 'auto' uses a ratings source when one is set up.
     enrich: { ratings: 'auto', ratingsPages: 1, social: 'off', socialMax: 40, handles: true },
   };

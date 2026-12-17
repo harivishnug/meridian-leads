@@ -428,9 +428,6 @@ export default function NewSearch() {
               <Switch checked={config.options.analyzeWebsites || p?.analysis === 'required'} disabled={p?.analysis === 'required'} onChange={(v) => update((c) => { c.options.analyzeWebsites = v; })}>{p?.analysis === 'required' ? 'On: your website filters need it' : 'Analyze the website of each business that passes the listing filters'}</Switch>
             </Row>
             <Row label="Stop after" note="Businesses passing the listing filters"><div className="row"><NumInput style={{ maxWidth: 120 }} min={10} max={5000} step={10} value={config.options.maxResults} onChange={(v) => update((c) => { c.options.maxResults = v || 300; })} /><span className="muted">businesses</span></div></Row>
-            <Row label="Coverage" note="Google returns at most 60 results per query">
-              <Seg value={config.options.coverage} onChange={(v) => update((c) => { c.options.coverage = v; })} options={[{ value: 'standard', label: 'Standard' }, { value: 'deep', label: 'Deep (splits each area into 9 cells)' }]} />
-            </Row>
             <Row label="Only new businesses"><Switch checked={config.options.onlyNew} onChange={(v) => update((c) => { c.options.onlyNew = v; })}>Skip businesses already found in earlier searches</Switch></Row>
           </Section>
         </div>
@@ -467,7 +464,6 @@ export default function NewSearch() {
                 <dl className="kv">
                   <dt>Source</dt><dd>{p.provider.name}</dd>
                   <dt>Queries to run</dt><dd title={p.queries.join('\n')}>{fmtNum(p.queryCount)}</dd>
-                  {p.maxRecords != null && <><dt>Listings retrievable</dt><dd>up to {fmtNum(p.maxRecords)}</dd></>}
                   <dt>Stops after</dt><dd>{fmtNum(p.resultCap)} passing</dd>
                   <dt>Website analysis</dt><dd>{{ required: 'Required by filters', on: 'On', off: 'Off' }[p.analysis]}{p.pagespeed ? ' + PageSpeed' : ''}</dd>
                   {(p.extras || []).map((x) => (
@@ -477,7 +473,6 @@ export default function NewSearch() {
                     </div>
                   ))}
                   {p.freeAllowance && <><dt>Free allowance</dt><dd>{fmtNum(p.usedThisMonth)} of {fmtNum(p.freeAllowance)} used this month</dd></>}
-                  {p.freeAllowance && <><dt>Max API cost</dt><dd>{p.estimatedCost > 0 ? 'about $' + p.estimatedCost.toFixed(2) : '$0 (inside the free allowance)'}</dd></>}
                 </dl>
                 {p.warnings.map((wn, i) => <div className="notice warn small" key={i}><CircleAlert />{wn}</div>)}
                 {p.canEstimate ? (

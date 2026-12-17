@@ -275,16 +275,16 @@ test('search → qualify → CRM → outreach → export, isolated per account',
 
 test('provider keys are stored encrypted and never returned', async () => {
   const c = client('a@example.test');
-  const saved = await c.put('/providers/google_places', { secret: 'AIzaSy-test-key-000000000000000001', enabled: true });
-  const g = saved.data.providers.find((p) => p.id === 'google_places');
+  const saved = await c.put('/providers/serpapi', { secret: 'serp-test-key-000000000000000001', enabled: true });
+  const g = saved.data.providers.find((p) => p.id === 'serpapi');
   assert.equal(g.hasSecret, true);
   assert.equal(g.ready, true);
-  assert.ok(!JSON.stringify(saved.data).includes('AIzaSy-test-key'));
+  assert.ok(!JSON.stringify(saved.data).includes('serp-test-key'));
   assert.match(g.secretMasked, /0001$/);
-  const row = await C.providers('uid_a_example_test').get('google_places');
-  assert.ok(row.secret_enc && !row.secret_enc.includes('AIzaSy'), 'what Firestore holds is ciphertext');
-  const cleared = await c.put('/providers/google_places', { clearSecret: true });
-  assert.equal(cleared.data.providers.find((p) => p.id === 'google_places').ready, false);
+  const row = await C.providers('uid_a_example_test').get('serpapi');
+  assert.ok(row.secret_enc && !row.secret_enc.includes('serp-test'), 'what Firestore holds is ciphertext');
+  const cleared = await c.put('/providers/serpapi', { clearSecret: true });
+  assert.equal(cleared.data.providers.find((p) => p.id === 'serpapi').ready, false);
 });
 
 test('a busy data source: failed queries get a second pass, and what still fails can be resumed', async () => {

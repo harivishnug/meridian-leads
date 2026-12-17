@@ -65,7 +65,7 @@ export function fromSerper(p) {
 }
 const toReview = (r) => ({ rating: num(r.rating), publishedAt: clean(r.iso_date) || clean(r.isoDate) || null, when: clean(r.date), text: (clean(r.snippet) || clean(r.text) || '').slice(0, 400) });
 
-/** Search phrases for a config: one per selected subcategory plus custom phrases (the same list Google Places uses). */
+/** Search phrases for a config: one per selected subcategory plus custom phrases . */
 function phrasesOf(config) {
   const out = new Map();
   for (const s of selectedSubs(config.industries)) if (!out.has(s.phrase)) out.set(s.phrase, { phrase: s.phrase, industryId: s.category.id, industryLabel: s.category.label });
@@ -188,7 +188,7 @@ export const serper = {
     'Paste it below and choose “Save and test”. The test reads your credit balance and does not spend any.',
   ],
   docsUrl: 'https://serper.dev',
-  limits: `2,500 free credits once, then paid. Meridian counts the credits each request reports. ${NOTE}`,
+  limits: `2,500 free credits once. With no card on the account, it simply stops when they run out. Meridian counts the credits each request reports. ${NOTE}`,
 
   async validate({ secret }) {
     const a = await serperCall('account', null, secret, null);

@@ -74,7 +74,7 @@ export default function DataSources() {
   const app = useApp();
   return (
     <div className="page" style={{ maxWidth: 1200 }}>
-      <div className="page-head"><div><h1>Data sources</h1><p>Out of the box Meridian uses open data and official APIs only, with no key or card: Overture Maps for listings, each business’s own website for social links and published ratings, and Foursquare open data for handles. Google ratings are optional: add a free SerpApi or Serper key for them. Those two are third-party services that collect Google’s public results, so they stay off until you choose to add a key.</p></div></div>
+      <div className="page-head"><div><h1>Data sources</h1><p>Every source here is free and none needs a payment card. Out of the box Meridian uses open data with no key: Overture Maps for listings, each business’s own website for social links and published ratings, and Foursquare open data for handles. Google ratings are optional: add a free SerpApi or Serper key for them. Those two are third-party services that collect Google’s public results, so they stay off until you choose to add a key.</p></div></div>
       <div className="stack loose">{app.providers.map((p) => <SourceCard key={p.id} p={p} />)}</div>
     </div>
   );

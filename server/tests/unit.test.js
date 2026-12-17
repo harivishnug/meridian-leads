@@ -3,14 +3,13 @@ import assert from 'node:assert/strict';
 import { normalizePhone, normalizeUrl, socialFromUrl, socialFromHandle, cleanEmail, nameKey, dedupeKey, haversineKm, boxAround } from '../normalize.js';
 import { scoreLead } from '../scoring.js';
 import { stage1, stage2, requiresAnalysis, ignoredFilters } from '../filters.js';
-import { normalizeConfig, describeConfig, classify, SHORTCUTS, defaultSearchConfig, billableRequests } from '../../shared/constants.js';
+import { normalizeConfig, describeConfig, classify, SHORTCUTS, defaultSearchConfig } from '../../shared/constants.js';
 import { selectedSubs, TAXONOMY } from '../../shared/taxonomy.js';
-import { googlePlaces } from '../providers/google.js';
 import { osm } from '../providers/osm.js';
 
 const CAPS = { ratings: true, status: true };
 const biz = (over = {}) => ({
-  name: 'Acme Painting', category: 'Painter', types: [], provider: 'google_places', industry_id: 'painting', industry_label: 'Painting contractors',
+  name: 'Acme Painting', category: 'Painter', types: [], provider: 'serpapi', industry_id: 'painting', industry_label: 'Painting contractors',
   address: '1 High St, Leeds', city: 'Leeds', phone: '+44 113 496 0000', email: null, rating: 4.7, review_count: 146, reviews: null,
   business_status: 'OPERATIONAL', hours: ['Mon 9-5'], completeness: 100, has_website: 1, site_condition: 'outdated', social: { instagram: 'https://www.instagram.com/acme' }, is_chain: 0,
   analysis: { ok: true, flags: { reachable: true, https: true, mobileFriendly: false, outdated: true, noCta: true, noForm: false, performance: 'average', brokenLinks: false, missingContact: false, missingServicePages: false, oldCopyright: true, poorVisual: false, redirects: false }, extracted: { hasContactForm: true, copyrightYear: 2019 } },
@@ -163,20 +162,11 @@ test('describeConfig lists every active condition and flags unsupported ones', (
 
 test('taxonomy: every subcategory has a phrase, and plans are built per provider', () => {
   for (const c of TAXONOMY) for (const s of c.subs) { assert.ok(s.phrase, s.id); assert.ok(s.osm.length, `${s.id} has no OSM mapping`); }
-  const config = normalizeConfig({ industries: [{ id: 'painting', subs: [] }, { id: 'dental', subs: ['dental.dentists'] }], keywords: { custom: ['epoxy flooring'] }, options: { coverage: 'deep' } });
+  const config = normalizeConfig({ industries: [{ id: 'painting', subs: [] }, { id: 'dental', subs: ['dental.dentists'] }], keywords: { custom: ['epoxy flooring'] } });
   assert.equal(selectedSubs(config.industries).length, 4);
   const areas = [{ kind: 'city', label: 'Leeds, England', text: 'Leeds, England United Kingdom', lat: 53.8, lng: -1.55, radiusKm: 10, countryCode: 'GB' }];
-  const g = googlePlaces.plan(config, areas);
-  assert.equal(g.length, 5 * 9, 'phrases x 9 grid cells');
-  assert.match(g[0].payload.textQuery, /in Leeds/);
   const o = osm.plan(config, areas);
   assert.equal(o.length, 3, 'one query per industry plus one per custom phrase');
   assert.ok(o[0].payload.filters.includes('craft=painter'));
 });
 
-test("free allowance: only requests beyond the free cap are billable", () => {
-  assert.equal(billableRequests(0, 45, 1000), 0);
-  assert.equal(billableRequests(990, 45, 1000), 35);
-  assert.equal(billableRequests(1200, 100, 1000), 100);
-  assert.equal(billableRequests(0, 1000, 1000), 0);
-});
