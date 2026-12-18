@@ -407,6 +407,20 @@ test('sharing a search sends an independent copy to another account', async () =
   assert.equal(second.stats.qualified, 4);
   assert.deepEqual((await friend.get(`/businesses/${bright.id}`)).data.business.tags, ['from Sam']);
 
+  // A share delivered by ANOTHER server instance: this process still has its own cached copy of the recipient's
+  // searches and businesses, which knows nothing of it. The stamp on the recipient's profile makes it re-read them.
+  const fid = them.data.user.id, secondId = again.data.shared[0].searchId;
+  assert.equal((await friend.get('/searches')).data.searches.length, 2);
+  const [doc, firstBiz] = [await C.searches(fid).get(secondId), (await C.businesses(fid).all())[0]];
+  (await C.searches(fid).byId()).delete(secondId); (await C.businesses(fid).byId()).delete(firstBiz.id); // what a second instance's cache looks like
+  assert.equal((await friend.get('/searches')).data.searches.length, 1, 'a stale cache does not show it');
+  assert.equal((await C.searches(fid).query({})).some((s) => s.id === doc.id), true, 'although it is in the database');
+  await C.users().update(fid, { inbox_rev: 'delivered-by-another-instance' });
+  const fresh = (await friend.get('/searches')).data.searches;
+  assert.equal(fresh.length, 2, 'the delivery is picked up on the next visit');
+  assert.equal(fresh.find((s) => s.id === secondId).stats.discovered, 5, 'with all of its businesses');
+  assert.equal((await friend.get('/dashboard')).data.totals.businesses, 5);
+
   await friend.del(`/searches/${copy.id}`);
   assert.equal((await sender.get(`/searches/${search.id}`)).data.search.stats.qualified, 4, 'deleting a copy leaves the original alone');
   assert.ok((await friend.get('/logs')).data.logs.some((l) => /Sam Sender shared the search/.test(l.message)));

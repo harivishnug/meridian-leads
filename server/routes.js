@@ -57,7 +57,7 @@ api.post('/providers/:id/validate', h(async (req, res) => { const result = await
 api.post('/searches/preview', h(async (req, res) => res.json(await pipeline.previewSearch(req.user.id, req.body?.config))));
 api.post('/searches/estimate', h(async (req, res) => res.json(await pipeline.estimateSearch(req.user.id, req.body?.config))));
 api.post('/searches', h(async (req, res) => res.json({ id: await pipeline.startSearch(req.user.id, req.body?.config) })));
-api.get('/searches', h(async (req, res) => res.json({ searches: await pipeline.listSearches(req.user.id) })));
+api.get('/searches', h(async (req, res) => { await sharing.syncInbox(req.user.id); res.json({ searches: await pipeline.listSearches(req.user.id) }); }));
 api.get('/searches/compare', h(async (req, res) => res.json(await pipeline.compareSearches(req.user.id, String(req.query.a), String(req.query.b)))));
 api.get('/searches/:id', h(async (req, res) => res.json({ search: await pipeline.getSearch(req.user.id, req.params.id) })));
 api.post('/searches/:id/cancel', h(async (req, res) => { await pipeline.cancelSearch(req.user.id, req.params.id); res.json({ ok: true }); }));
@@ -201,6 +201,7 @@ api.get('/logs', h(async (req, res) => {
 // ---------- dashboard ----------
 api.get('/dashboard', h(async (req, res) => {
   const uid = req.user.id;
+  await sharing.syncInbox(uid);
   const [businesses, leads, searches, providers, settings] = await Promise.all([C.businesses(uid).all(), C.leads(uid).all(), C.searches(uid).all(), listProviders(uid), getSettings(uid)]);
   const byId = new Map(businesses.map((b) => [b.id, b]));
   const today = new Date().toISOString().slice(0, 10);

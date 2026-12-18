@@ -184,6 +184,8 @@ class Col {
   }
   async write(fn) { this.inflight++; try { return await fn(); } finally { this.inflight--; } }
   clear() { this.map = null; this.pending = []; }
+  /** Re-read from the database on the next read (once writes in flight have landed), as when the cache ages out. */
+  expire() { this.loadedAt = 0; }
 
   // -- reads --
   /** Every document, as `{ id, ...fields }`. Cached collections are served from memory. */

@@ -7,7 +7,7 @@
 import { C, now, parse, newId, batch } from './store.js';
 import { log } from './log.js';
 import { isRunning } from './pipeline.js';
-import { REQUIRE_LOGIN } from './config.js';
+import { REQUIRE_LOGIN, IS_TEST } from './config.js';
 
 const LOCAL_ID = 'local';
 const MAX_RECIPIENTS = 25;
@@ -78,8 +78,27 @@ async function copyInto(from, to, s, results, tasks, sourceBiz) {
     created_at: t, started_at: s.started_at, finished_at: s.finished_at,
     shared_by: JSON.stringify(person(from)), shared_at: t,
   });
+  // Tell other server instances that this account received something (see syncInbox). Written last, after the data.
+  await C.users().update(to.id, { inbox_rev: id });
+  inboxSeen.set(to.id, { rev: id, at: Date.now() }); // this instance's cache already has it
   log('info', 'share', `${label(from)} shared the search “${s.name}” with you`, { searchId: id, businesses: placed.size }, to.id);
   return id;
+}
+
+// A share writes into ANOTHER account's collections. When that account is served by a different server process
+// (a second machine pointed at the same database), that process still holds its own cached copy of them and would
+// not show the delivery until the cache aged out. So every delivery stamps the recipient's profile with a new
+// `inbox_rev`, and the pages where new searches show up call syncInbox: one small read, and if the stamp moved
+// (or this process has never looked), the recipient's cached searches and businesses are re-read.
+const INBOX_CHECK_MS = IS_TEST ? 0 : 5000;
+const inboxSeen = new Map(); // uid -> { rev, at }
+export async function syncInbox(userId) {
+  const known = inboxSeen.get(userId);
+  if (known && Date.now() - known.at < INBOX_CHECK_MS) return;
+  let rev;
+  try { rev = (await C.users().get(userId))?.inbox_rev ?? null; } catch { return; } // best effort: the page still loads
+  if (known ? known.rev !== rev : rev !== null) { C.searches(userId).expire(); C.businesses(userId).expire(); }
+  inboxSeen.set(userId, { rev, at: Date.now() });
 }
 
 /** Send a copy of a search to other accounts. `from` is the signed-in user ({ id, name, email }). */
