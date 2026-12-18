@@ -14,6 +14,7 @@ import { stage1, stage2, requiresAnalysis, ignoredFilters } from './filters.js';
 import { upsertListing, applyAnalysis, addSocial, rescore, rescoreMany, computeRescore, nameKeyCounts, hydrate, getSettings, hasReviewGrowth, searchStats } from './businesses.js';
 import { analyzeWebsite } from './analyzer.js';
 import { normalizeUrl } from './normalize.js';
+import { shareInfo } from './sharing.js';
 
 // Web-search sources for profile lookups, cheapest renewable allowance first.
 const LOOKUP_ORDER = ['tavily', 'serper', 'serpapi'];
@@ -33,6 +34,7 @@ function validate(config) {
 export const monthUsage = usageThisMonth;
 /** Searches running in this process (used by the health check). */
 export const runningSearches = () => jobs.size;
+export const isRunning = (searchId) => jobs.has(searchId);
 
 async function budgetLeft(userId, providerId) {
   const budget = Number((await getSettings(userId)).budgets[providerId]) || 0;
@@ -493,6 +495,7 @@ const shape = async (userId, s, { detail = false } = {}) => {
     id: s.id, name: s.name, provider: s.provider, providerName: provider?.name || s.provider, status: live ? 'running' : s.status,
     progress: live ? live.progress : parse(s.progress, {}), error: s.error, createdAt: s.created_at, startedAt: s.started_at, finishedAt: s.finished_at,
     resumable: !live && RESUMABLE.has(s.status), stats: await searchStats(userId, s.id),
+    ...shareInfo(s),
   };
   if (detail) {
     out.config = config;

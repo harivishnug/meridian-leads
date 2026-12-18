@@ -106,20 +106,39 @@ export function Modal({ title, onClose, children, footer, wide, over }) {
 }
 
 // ---------- popover ----------
-export function Pop({ trigger, children, right, wide, className = '' }) {
+// `fixed` places the menu against the viewport instead of its wrapper, so a scrolling container (a table) cannot
+// clip it. Such a menu opens upwards near the bottom of the window and closes when anything behind it scrolls.
+export function Pop({ trigger, children, right, wide, className = '', fixed }) {
   const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(null);
   const ref = useRef(null);
   useEffect(() => {
     if (!open) return undefined;
     const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
     const onKey = (e) => e.key === 'Escape' && setOpen(false);
+    const onMove = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
     document.addEventListener('mousedown', onDown); document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
-  }, [open]);
+    if (fixed) { window.addEventListener('scroll', onMove, true); window.addEventListener('resize', onMove); }
+    return () => {
+      document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onMove, true); window.removeEventListener('resize', onMove);
+    };
+  }, [open, fixed]);
+  const toggle = () => {
+    if (fixed && !open && ref.current) {
+      const r = ref.current.getBoundingClientRect();
+      const up = r.bottom > window.innerHeight - 260 && r.top > 260;
+      setAt({
+        position: 'fixed', ...(up ? { top: 'auto', bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
+        ...(right ? { left: 'auto', right: window.innerWidth - r.right } : { left: r.left }),
+      });
+    }
+    setOpen((o) => !o);
+  };
   return (
     <div className={`pop-wrap ${className}`} ref={ref}>
-      {trigger({ open, toggle: () => setOpen((o) => !o) })}
-      {open && <div className={`pop ${right ? 'right' : ''} ${wide ? 'wide' : ''}`}>{typeof children === 'function' ? children(() => setOpen(false)) : children}</div>}
+      {trigger({ open, toggle })}
+      {open && <div className={`pop ${right ? 'right' : ''} ${wide ? 'wide' : ''}`} style={fixed ? at : undefined}>{typeof children === 'function' ? children(() => setOpen(false)) : children}</div>}
     </div>
   );
 }

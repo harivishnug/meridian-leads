@@ -16,16 +16,17 @@ const STATUS = { open: 'OPERATIONAL', temporarily_closed: 'CLOSED_TEMPORARILY', 
 const CATS = {
   'home_improvement.remodeling': ['altering_and_remodeling_contractor', 'building_contractor', 'home_improvement_store'],
   'home_improvement.handyman': ['handyman'],
-  'home_improvement.kitchen_bath': ['kitchen_and_bath_store', 'cabinet_sales_service', 'countertop_installation'],
+  'home_improvement.kitchen_bath': ['kitchen_and_bath_store', 'kitchen_remodeling', 'bathroom_remodeling', 'cabinet_sales_service', 'countertop_installation'],
   'home_improvement.flooring': ['flooring_contractor', 'flooring_store', 'carpet_store'],
-  'home_improvement.windows_doors': ['windows_installation', 'door_sales_service', 'glass_and_mirror_sales_service', 'garage_door_service'],
+  'home_improvement.windows_doors': ['windows_installation', 'door_sales_service', 'glass_and_mirror_sales_service'],
   'home_improvement.carpentry': ['carpenter'],
   'home_improvement.tiling': ['tiling'],
   'home_improvement.fencing': ['fence_and_gate_sales_service'],
   'painting.residential': ['painting'], 'painting.commercial': ['painting'], 'painting.decorators': ['painting'],
-  'roofing.roofers': ['roofing'], 'roofing.gutters': ['gutter_service'],
-  'hvac.hvac': ['hvac_service'], 'hvac.chimney': ['chimney_sweep'],
-  'plumbing.plumbers': ['plumbing', 'water_heater_installation_repair'], 'plumbing.drain': [],
+  'roofing.roofers': ['roofing'], 'roofing.gutters': ['gutter_service', 'siding'],
+  'hvac.hvac': ['hvac_service'], 'hvac.chimney': ['chimney_sweep', 'chimney_service', 'fireplace_service'], 'hvac.ducts': ['air_duct_cleaning_service'],
+  'plumbing.plumbers': ['plumbing', 'water_heater_installation_repair'], 'plumbing.drain': ['septic_service'],
+  'plumbing.water': ['water_purification_service', 'well_drilling', 'water_softening_equipment_supplier'],
   'electrical.electricians': ['electrician'], 'electrical.solar': ['solar_installation'],
   'landscaping.landscapers': ['landscaping', 'gardener'], 'landscaping.tree': ['tree_service'], 'landscaping.lawn': ['lawn_service'],
   'landscaping.pools': ['swimming_pool', 'pool_and_hot_tub_service', 'pool_cleaning', 'hot_tub_and_pool_store'],
@@ -34,7 +35,7 @@ const CATS = {
   'pressure_washing.pressure': ['pressure_washing'], 'pressure_washing.window_cleaning': [],
   'construction.builders': ['building_contractor', 'builder', 'contractor', 'building_or_construction_service'],
   'construction.masonry': ['masonry_concrete'], 'construction.metal': ['welder', 'steel_fabricator', 'metal_fabricator', 'sheet_metal_fabricator'], 'construction.scaffolding': [],
-  'interior_design.designers': ['interior_design'], 'interior_design.furnishing': ['window_treatment_store', 'furniture_reupholstery'],
+  'interior_design.designers': ['interior_design'], 'interior_design.furnishing': ['window_treatment_store', 'furniture_reupholstery', 'shades_and_blinds', 'shutters'],
   'architecture.architects': ['architect', 'architectural_designer'], 'architecture.surveyors': ['land_surveying', 'civil_engineer', 'structural_engineer'],
   'real_estate.agents': ['real_estate_agent', 'real_estate_service'], 'real_estate.property_mgmt': ['property_management'],
   'dental.dentists': ['dental_clinic', 'general_dentistry', 'cosmetic_dentistry', 'pediatric_dentistry', 'endodontics', 'periodontics'], 'dental.orthodontists': ['orthodontics'],
@@ -44,16 +45,27 @@ const CATS = {
   'medical.mental': ['counseling', 'psychology', 'psychotherapy', 'psychiatry', 'behavioral_or_mental_health_clinic', 'marriage_or_relationship_counseling'],
   'medical.vets': ['veterinarian'],
   'med_spa.medspa': ['medical_spa', 'laser_hair_removal'], 'med_spa.spa': ['spa', 'day_spa', 'massage_therapy', 'health_spa'],
-  'med_spa.hair': ['hair_salon', 'barber', 'hair_stylist'], 'med_spa.beauty': ['beauty_salon', 'nail_salon', 'eyelash_service', 'waxing', 'tanning_salon'],
+  'med_spa.hair': ['hair_salon', 'hair_stylist', 'hair_extensions'], 'med_spa.beauty': ['beauty_salon', 'personal_or_beauty_service'],
+  'med_spa.barbers': ['barber'], 'med_spa.nails': ['nail_salon'], 'med_spa.lashes': ['eyelash_service', 'eyebrow_service', 'permanent_makeup'],
+  'med_spa.waxing': ['waxing', 'hair_removal', 'laser_hair_removal'], 'med_spa.tanning': ['tanning_salon'], 'med_spa.skincare': ['skin_care_and_makeup'], 'med_spa.makeup': ['makeup_artist'],
   'med_spa.tattoo': ['tattoo_and_piercing', 'tattoo'],
   'fitness.gyms': ['gym', 'sport_or_fitness_facility'], 'fitness.yoga': ['yoga_studio', 'pilates_studio'],
   'fitness.martial': ['martial_arts_club', 'boxing_class'], 'fitness.dance': ['dance_studio'],
   'restaurants.restaurants': ['%restaurant'], 'restaurants.cafes': ['cafe', 'coffee_shop'],
   'restaurants.bars': ['bar', 'pub', 'sports_bar', 'cocktail_bar', 'dive_bar', 'wine_bar'], 'restaurants.bakeries': ['bakery'], 'restaurants.catering': ['caterer'],
   'hotels.hotels': ['hotel', 'lodging', 'resort'], 'hotels.bnb': ['bed_and_breakfast'], 'hotels.motels': ['motel'], 'hotels.rentals': ['holiday_rental_home', 'rv_park'],
-  'automotive.repair': ['automotive_repair', 'automotive_service', 'auto_body_shop', 'transmission_repair', 'truck_repair'],
+  'automotive.repair': ['automotive_repair', 'automotive_service', 'auto_electrical_repair', 'engine_repair_service'],
   'automotive.dealers': ['auto_dealer', 'used_auto_dealer'], 'automotive.tyres': ['tire_dealer_and_repair', 'tire_shop', 'auto_parts_store'],
-  'automotive.wash': ['car_wash', 'auto_detailing'], 'automotive.motorcycle': ['motorcycle_repair', 'motorcycle_dealer'],
+  'automotive.wash': ['car_wash'], 'automotive.motorcycle': ['motorcycle_repair', 'motorcycle_dealer'],
+  'automotive.body': ['auto_body_shop'], 'automotive.glass': ['auto_glass_service', 'windshield_installation_and_repair'], 'automotive.towing': ['towing_service'],
+  'automotive.oil': ['oil_change_station'], 'automotive.transmission': ['transmission_repair', 'brake_service_and_repair', 'exhaust_and_muffler_repair'],
+  'automotive.truck': ['truck_repair', 'truck_and_industrial_vehicle_services', 'trailer_repair'], 'automotive.inspection': ['car_inspection', 'emissions_inspection'],
+  'automotive.rv': ['recreational_vehicle_dealer', 'recreation_vehicle_repair', 'trailer_dealer'], 'automotive.boats': ['boat_dealer', 'boat_service'],
+  'automotive.restoration': ['auto_restoration_service'],
+  'auto_detailing.detailing': ['auto_detailing'], 'auto_detailing.mobile': [], 'auto_detailing.ceramic': [], 'auto_detailing.ppf': [],
+  'auto_detailing.wraps': ['vehicle_wrap'], 'auto_detailing.tint': ['car_window_tinting', 'home_window_tinting'], 'auto_detailing.dent': ['mobile_dent_repair'],
+  'auto_detailing.wheels': ['wheel_and_rim_repair'], 'auto_detailing.audio': ['car_stereo_store', 'car_stereo_installation', 'auto_security'],
+  'auto_detailing.customization': ['auto_customization', 'truck_parts_and_accessories'], 'auto_detailing.upholstery': ['auto_upholstery'], 'auto_detailing.powder': ['powder_coating_service'],
   'legal.lawyers': ['attorney_or_law_firm', 'legal_service', 'personal_injury_law', 'criminal_defense_law', 'divorce_and_family_law', 'immigration_law', 'business_law', 'employment_law', 'bankruptcy_law', 'estate_planning_law', 'general_litigation', 'wills_trusts_and_probate'],
   'legal.notaries': ['notary_public'],
   'accounting.accountants': ['accountant', 'bookkeeper'], 'accounting.tax': ['tax_service'], 'accounting.financial': ['financial_advising', 'financial_service', 'investment_management_company'],
@@ -64,13 +76,60 @@ const CATS = {
   'professional.photo': ['photography_service', 'event_photography_service', 'session_photography_service'], 'professional.recruitment': ['employment_agency', 'temp_agency'],
   'professional.travel': ['travel_agent', 'travel_service'], 'professional.funeral': ['funeral_service'],
   'moving.movers': ['mover'], 'moving.storage': ['self_storage_facility', 'storage_facility'], 'moving.locksmiths': ['key_and_locksmith'],
-  'pets.grooming': ['pet_groomer'], 'pets.boarding': ['pet_boarding', 'pet_sitting'], 'pets.stores': ['pet_store'],
-  'events.florists': ['florist', 'flowers_and_gifts_store'], 'events.venues': ['event_venue'], 'events.bridal': ['bridal_shop', 'wedding_planning', 'sewing_and_alterations'],
+  'pets.grooming': ['pet_groomer'], 'pets.boarding': ['pet_boarding', 'pet_sitting', 'dog_walker'], 'pets.stores': ['pet_store'], 'pets.training': ['dog_trainer'],
+  'events.florists': ['florist', 'flowers_and_gifts_store'], 'events.venues': ['event_venue'], 'events.bridal': ['bridal_shop', 'sewing_and_alterations', 'tailor', 'clothing_rental'],
+  'events.planners': ['wedding_planning', 'party_and_event_planning', 'event_or_party_service'], 'events.rentals': ['party_equipment_rental', 'bounce_house_rental', 'audiovisual_equipment_rental'],
+  'events.djs': ['dj_service', 'photo_booth_rental'], 'events.limo': ['limo_service', 'party_bus_rental', 'town_car_service'],
+  'home_improvement.countertops': ['countertop_installation', 'cabinet_sales_service', 'granite_supplier', 'marble_and_granite_professional'],
+  'home_improvement.drywall': ['drywall_service', 'stucco_service'], 'home_improvement.insulation': ['insulation_installation'],
+  'home_improvement.decks': ['deck_and_railing_sales_service', 'patio_covers'], 'home_improvement.epoxy': [], 'home_improvement.closets': ['home_organization'],
+  'home_specialty.garage_doors': ['garage_door_service'], 'home_specialty.appliance': ['appliance_repair_service'],
+  'home_specialty.restoration': ['damage_restoration', 'fire_and_water_damage_restoration'], 'home_specialty.foundation': ['foundation_repair', 'waterproofing'],
+  'home_specialty.junk': ['junk_removal_and_hauling', 'dumpster_rental'], 'home_specialty.security': ['security_systems', 'home_automation', 'home_theater_systems_stores'],
+  'landscaping.irrigation': ['irrigation_service'], 'landscaping.hardscape': ['artificial_turf'],
+  'construction.paving': ['paving_contractor', 'road_contractor'], 'construction.excavation': ['excavation_service', 'demolition_service'],
+  'real_estate.inspectors': ['home_inspector'], 'real_estate.mortgage': ['mortgage_broker', 'mortgage_lender'], 'real_estate.appraisers': ['appraisal_service'],
+  'medical.dermatology': ['dermatology'], 'medical.plastic': ['plastic_and_reconstructive_surgery', 'cosmetic_surgery'], 'medical.podiatry': ['podiatry'],
+  'medical.acupuncture': ['acupuncture', 'naturopathic_medicine', 'complementary_and_alternative_medicine'], 'medical.hearing': ['audiology', 'hearing_aid_store'],
+  'medical.weight': ['weight_loss_center', 'nutrition_service'], 'medical.homecare': ['home_health_care', 'assisted_living_facility', 'retirement_home', 'hospice'],
+  'medical.iv': ['iv_hydration', 'wellness_service'],
+  'fitness.trainers': ['fitness_trainer', 'boot_camp'], 'fitness.swim': ['swimming_instructor'], 'fitness.gymnastics': ['gymnastics_center'],
+  'fitness.golf': ['golf_course', 'golf_instructor', 'golf_club'],
+  'legal.injury': ['personal_injury_law'], 'legal.family': ['divorce_and_family_law'], 'legal.immigration': ['immigration_law'], 'legal.criminal': ['criminal_defense_law'],
+  'legal.estate': ['estate_planning_law', 'wills_trusts_and_probate'], 'legal.bail': ['bail_bonds_service'],
+  'professional.signs': ['sign_making'], 'professional.printing': ['printing_service', 'commercial_printer', 'screen_printing_service', 't_shirt_printing_service'],
+  'professional.web': ['web_designer', 'graphic_designer'], 'professional.video': ['video_film_production', 'videographer'],
+  'retail.jewelry': ['jewelry_store', 'jewelry_repair_service', 'watch_store'], 'retail.furniture': ['furniture_store', 'mattress_store'],
+  'retail.boutiques': ['fashion_boutique', 'womens_clothing_store', 'mens_clothing_store'], 'retail.bikes': ['bike_store', 'bike_repair_maintenance'],
+  'retail.gifts': ['gift_shop', 'home_decor_store'], 'retail.garden': ['nursery_and_gardening_store'], 'retail.music': ['musical_instrument_store'],
 };
 // Trades with no category of their own are found by name.
 const NAMES = {
   'plumbing.drain': ['drain', 'sewer', 'septic'], 'pressure_washing.pressure': ['pressure wash', 'power wash', 'soft wash'],
   'pressure_washing.window_cleaning': ['window clean'], 'construction.scaffolding': ['scaffold'], 'home_improvement.fencing': ['fence', 'fencing'],
+  'home_improvement.epoxy': ['epoxy', 'floor coating', 'concrete coating'], 'home_improvement.closets': ['closets', 'custom closet', 'closet design'],
+  'home_improvement.decks': ['deck builder', 'pergola', 'patio cover'], 'home_specialty.restoration': ['water damage', 'mold remediation', 'mold removal'],
+  'home_specialty.junk': ['junk removal', 'dumpster'], 'landscaping.hardscape': ['hardscape', 'pavers', 'artificial turf', 'artificial grass'],
+  'landscaping.irrigation': ['irrigation', 'sprinkler'], 'hvac.ducts': ['duct cleaning', 'dryer vent'],
+  'automotive.towing': ['towing', 'wrecker'], 'automotive.glass': ['auto glass', 'windshield'],
+  'auto_detailing.detailing': ['auto detail', 'car detail', 'detailing'], 'auto_detailing.mobile': ['mobile detail', 'mobile auto detail', 'mobile car wash'],
+  'auto_detailing.ceramic': ['ceramic coat', 'ceramic pro'], 'auto_detailing.ppf': ['paint protection', 'clear bra'],
+  'auto_detailing.wraps': ['vehicle wrap', 'car wrap', 'auto wrap', 'vinyl wrap', 'fleet wrap'], 'auto_detailing.tint': ['window tint', 'tinting'],
+  'auto_detailing.dent': ['dent repair', 'dent removal', 'paintless'], 'auto_detailing.wheels': ['wheel repair', 'rim repair'],
+  'auto_detailing.audio': ['car audio', 'car stereo'], 'auto_detailing.customization': ['truck accessories', 'lift kit', 'off road', 'offroad'],
+  'auto_detailing.upholstery': ['auto upholstery', 'auto interior'], 'auto_detailing.powder': ['powder coat'],
+  'legal.bail': ['bail bond'], 'events.djs': ['photo booth'], 'pets.training': ['dog training'],
+};
+// Short words that are only meaningful for certain kinds of business ("wrap" is a sandwich unless the business is a
+// car or sign shop). They match the name only when the Overture category starts with one of the `within` prefixes.
+const AUTO = ['auto', 'car_', 'vehicle', 'truck', 'motorcycle', 'tire', 'home_window_tinting'];
+const AUTO_SIGN = [...AUTO, 'sign_making', 'printing_service', 'professional_service'];
+const SCOPED = {
+  'auto_detailing.detailing': { names: ['detail', 'auto spa'], within: AUTO },
+  'auto_detailing.ceramic': { names: ['ceramic'], within: AUTO },
+  'auto_detailing.ppf': { names: ['ppf', 'protection film'], within: AUTO_SIGN },
+  'auto_detailing.wraps': { names: ['wrap'], within: AUTO_SIGN },
+  'auto_detailing.tint': { names: ['tint'], within: AUTO_SIGN },
 };
 export const CATEGORY_MAP = CATS;
 
@@ -110,6 +169,11 @@ function where(payload, minConfidence) {
   }
   for (const c of payload.categories.filter((x) => x.includes('%'))) cond.push(`taxonomy.primary ILIKE ${sqlStr(c)}`);
   for (const n of payload.names) cond.push(`names.primary ILIKE ${sqlStr(`%${likeEsc(n)}%`)} ESCAPE '\\'`);
+  for (const sc of payload.scoped || []) {
+    const name = sc.names.map((n) => `names.primary ILIKE ${sqlStr(`%${likeEsc(n)}%`)} ESCAPE '\\'`).join(' OR ');
+    const kind = sc.within.map((pre) => `starts_with(taxonomy.primary, ${sqlStr(pre)})`).join(' OR ');
+    cond.push(`((${name}) AND (${kind}))`);
+  }
   if (!cond.length) throw new ProviderError('Nothing to search for in this query', { code: 'empty_query' });
   parts.push(`(${cond.join(' OR ')})`);
   if (a.kind === 'state' && a.regionCode) parts.push(`addresses[1].region = ${sqlStr(`${a.countryCode}-${a.regionCode}`)}`);
@@ -165,17 +229,18 @@ export const overture = {
 
   plan(config, areas) {
     const groups = new Map();
-    const add = (key, industryId, industryLabel) => groups.get(key) || groups.set(key, { industryId, industryLabel, categories: new Set(), names: new Set() }).get(key);
+    const add = (key, industryId, industryLabel) => groups.get(key) || groups.set(key, { industryId, industryLabel, categories: new Set(), names: new Set(), scoped: [] }).get(key);
     for (const s of selectedSubs(config.industries)) {
       const g = add(s.category.id, s.category.id, s.category.label);
       (CATS[s.id] || []).forEach((c) => g.categories.add(c));
       (NAMES[s.id] || []).forEach((n) => g.names.add(n));
+      if (SCOPED[s.id]) g.scoped.push(SCOPED[s.id]);
     }
     for (const k of config.keywords.custom) add(`kw:${k}`, null, k).names.add(k);
     const tasks = [];
     for (const area of areas) for (const g of groups.values()) {
-      if (!g.categories.size && !g.names.size) continue;
-      tasks.push({ label: `${g.industryLabel} in ${area.label}`, payload: { area, industryId: g.industryId, industryLabel: g.industryLabel, categories: [...g.categories], names: [...g.names] } });
+      if (!g.categories.size && !g.names.size && !g.scoped.length) continue;
+      tasks.push({ label: `${g.industryLabel} in ${area.label}`, payload: { area, industryId: g.industryId, industryLabel: g.industryLabel, categories: [...g.categories], names: [...g.names], scoped: g.scoped } });
     }
     return tasks;
   },

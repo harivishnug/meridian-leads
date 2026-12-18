@@ -141,6 +141,32 @@ test('website analyzer separates an outdated site from a modern one', async () =
   assert.equal(dead.condition, 'unreachable');
 });
 
+test('a live site whose host refuses "Mozilla" agents from non-browsers is not reported as unreachable', async () => {
+  // Bot protection on some hosts drops the connection, or answers 502, when a non-browser sends a browser-style
+  // User-Agent, and serves a plainly named agent normally.
+  const picky = (refuse) => http.createServer((req, res) => {
+    if (/^Mozilla\//.test(req.headers['user-agent'] || '')) return refuse(req, res);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(MODERN);
+  });
+  const resets = picky((req) => req.socket.destroy());
+  const answers502 = picky((req, res) => { res.writeHead(502); res.end('bad gateway'); });
+  const always502 = http.createServer((req, res) => { res.writeHead(502); res.end('bad gateway'); });
+  try {
+    for (const server of [resets, answers502]) {
+      const r = await analyzeWebsite(`${await listen(server)}/`, { checkBrokenLinks: false });
+      assert.equal(r.ok, true, r.error);
+      assert.notEqual(r.condition, 'unreachable');
+      assert.equal(r.flags.reachable, true);
+      assert.deepEqual(r.extracted.emails, ['hello@moderndental.test']);
+    }
+    const down = await analyzeWebsite(`${await listen(always502)}/`, { checkBrokenLinks: false });
+    assert.equal(down.condition, 'unreachable', 'a site that fails for every agent is still unreachable');
+    assert.match(down.error, /HTTP 502/);
+  } finally {
+    for (const server of [resets, answers502, always502]) server.close();
+  }
+});
+
 test('accounts: Firebase tokens, first sign-in, closed registration and the CSRF header', async () => {
   assert.equal((await client().get('/searches')).status, 401, 'no token');
   const forged = await fetch(`${base}/searches`, { headers: { Authorization: 'Bearer not-a-firebase-token' } });
@@ -314,4 +340,74 @@ test('the result limit is shared fairly: the first area cannot use it all up', a
   assert.deepEqual(done.tasks.map((t) => t.status), ['done', 'done', 'done'], 'no area is skipped');
   const per = (await c.get(`/businesses?searchId=${done.id}&pageSize=100`)).data.rows.reduce((m, r) => ({ ...m, [r.name.slice(0, 3)]: (m[r.name.slice(0, 3)] || 0) + 1 }), {});
   assert.deepEqual(per, { 'Aaa': 10, 'Bbb': 10, 'Ccc': 10 });
+});
+
+test('sharing a search sends an independent copy to another account', async () => {
+  const sender = client('sender@example.test'), friend = client('friend@example.test'), outsider = client('outsider@example.test');
+  const [me, them] = await Promise.all([sender.get('/auth/me'), friend.get('/auth/me')]); // signing in creates the profiles
+  await sender.patch('/auth/profile', { name: 'Sam Sender' });
+
+  const search = await runSearch(sender, CONFIG);
+  assert.equal(search.stats.qualified, 4);
+  assert.equal(search.sharedBy, null);
+  const mine = (await sender.get(`/businesses?searchId=${search.id}&qualified=yes`)).data.rows;
+  await sender.post('/businesses/tags', { ids: [mine[0].id], add: ['private note'] });
+  await sender.post('/leads', { businessIds: [mine[0].id], searchId: search.id });
+
+  // the picker lists the other accounts, never yourself
+  const people = (await sender.get('/users')).data.users;
+  assert.ok(people.some((u) => u.id === them.data.user.id && u.email === 'friend@example.test'));
+  assert.ok(!people.some((u) => u.id === me.data.user.id));
+
+  assert.equal((await sender.post(`/searches/${search.id}/share`, { userIds: [] })).status, 400);
+  assert.equal((await sender.post(`/searches/${search.id}/share`, { userIds: [me.data.user.id] })).status, 400, 'not with yourself');
+  assert.equal((await sender.post(`/searches/${search.id}/share`, { userIds: ['uid_nobody'] })).status, 404);
+  assert.equal((await outsider.post(`/searches/${search.id}/share`, { userIds: [them.data.user.id] })).status, 404, 'only your own searches can be shared');
+  assert.equal((await friend.get('/searches')).data.searches.length, 0, 'none of those attempts delivered anything');
+
+  const sent = await sender.post(`/searches/${search.id}/share`, { userIds: [them.data.user.id] });
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
+  assert.equal(sent.data.shared.length, 1);
+  assert.equal(sent.data.sharedWith[0].email, 'friend@example.test');
+  assert.equal((await sender.get(`/searches/${search.id}`)).data.search.sharedWith.length, 1, 'the sender can see who has it');
+
+  // the recipient has their own complete copy
+  const theirs = (await friend.get('/searches')).data.searches;
+  assert.equal(theirs.length, 1);
+  const copy = (await friend.get(`/searches/${theirs[0].id}`)).data.search;
+  assert.notEqual(copy.id, search.id);
+  assert.equal(copy.name, search.name);
+  assert.equal(copy.status, 'completed');
+  assert.deepEqual(copy.sharedBy, { id: me.data.user.id, name: 'Sam Sender', email: 'sender@example.test' });
+  assert.deepEqual({ ...copy.stats, newlyFound: 0 }, { ...search.stats, newlyFound: 0 });
+  assert.equal(copy.stats.newlyFound, 5, 'every business is new to the recipient');
+  assert.deepEqual(copy.rejections, search.rejections);
+  assert.equal(copy.tasks.length, search.tasks.length);
+  const rows = (await friend.get(`/businesses?searchId=${copy.id}&qualified=yes&sort=name&dir=asc`)).data.rows;
+  assert.deepEqual(rows.map((r) => r.name), mine.map((r) => r.name).sort());
+  assert.ok(rows.every((r) => r.tags.length === 0 && r.lead === null), 'the sender’s tags and leads stay private');
+  const bright = rows.find((r) => r.name === 'Bright Smile Dental');
+  assert.equal(bright.siteCondition, 'outdated', 'the website analysis comes along');
+  assert.equal((await friend.get(`/businesses/${bright.id}`)).data.business.analysis.condition, 'outdated');
+
+  // the two copies are independent
+  assert.deepEqual((await friend.post('/leads', { businessIds: [bright.id], searchId: copy.id })).data, { created: 1, existing: 0 });
+  await friend.post('/businesses/tags', { ids: [bright.id], add: ['from Sam'] });
+  assert.equal((await sender.get('/businesses?scope=saved')).data.total, 1, 'the sender’s leads are untouched');
+  assert.equal((await sender.get('/businesses/tags')).data.tags.includes('from Sam'), false);
+  assert.equal((await friend.get(`/searches/${search.id}`)).status, 404, 'the original stays out of reach');
+
+  // sharing again does not duplicate businesses the recipient already has, and keeps what they did with them
+  const again = await sender.post(`/searches/${search.id}/share`, { userIds: [them.data.user.id, them.data.user.id] });
+  assert.equal(again.data.shared.length, 1, 'a repeated id is one recipient');
+  assert.equal(again.data.sharedWith.length, 1);
+  assert.equal((await friend.get('/businesses')).data.total, 5);
+  const second = (await friend.get(`/searches/${again.data.shared[0].searchId}`)).data.search;
+  assert.equal(second.stats.newlyFound, 0);
+  assert.equal(second.stats.qualified, 4);
+  assert.deepEqual((await friend.get(`/businesses/${bright.id}`)).data.business.tags, ['from Sam']);
+
+  await friend.del(`/searches/${copy.id}`);
+  assert.equal((await sender.get(`/searches/${search.id}`)).data.search.stats.qualified, 4, 'deleting a copy leaves the original alone');
+  assert.ok((await friend.get('/logs')).data.logs.some((l) => /Sam Sender shared the search/.test(l.message)));
 });

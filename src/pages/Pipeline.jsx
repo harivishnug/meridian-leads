@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock } from 'lucide-react';
+import { CalendarClock, Trash2 } from 'lucide-react';
 import { api } from '../api.js';
 import { useApp } from '../App.jsx';
 import { LeadDrawer } from '../components/LeadDetail.jsx';
-import { Empty, ErrorNote, Loading, ScoreRing, StatusSelect, fmtDate, fmtMoney, useLoad, useUI } from '../ui.jsx';
+import { Empty, ErrorNote, Field, Loading, Modal, ScoreRing, StatusSelect, fmtDate, fmtMoney, useLoad, useUI } from '../ui.jsx';
 
 export default function Pipeline() {
   const ui = useUI();
@@ -18,12 +18,27 @@ export default function Pipeline() {
   const currency = app.settings.defaults.currency;
   const today = new Date().toISOString().slice(0, 10);
 
-  const drop = async (status) => {
+  const [winning, setWinning] = useState(null); // the lead being marked as won, while its price is asked for
+
+  // Moving a lead to Won asks what it sold for first; every other move saves straight away.
+  const move = async (lead, status) => {
+    if (!lead || lead.status === status) return;
+    if (status === 'won') return setWinning(lead);
+    if (await ui.attempt(() => api.patch(`/leads/${lead.leadId}`, { status }))) reload(true);
+  };
+  const win = async (price) => {
+    const ok = await ui.attempt(() => api.patch(`/leads/${winning.leadId}`, { status: 'won', dealValue: price }), `${winning.name} marked as won`);
+    if (ok) { setWinning(null); reload(true); }
+  };
+  const drop = (status) => {
     setOver(null);
     const lead = dragRef.current;
     setDrag(null);
-    if (!lead || lead.status === status) return;
-    if (await ui.attempt(() => api.patch(`/leads/${lead.leadId}`, { status }))) reload(true);
+    move(lead, status);
+  };
+  const remove = async (lead) => {
+    if (!(await ui.confirm({ title: `Delete ${lead.name} from your pipeline?`, body: 'Its notes, status and contact history are deleted. The business stays in your search results.', action: 'Delete lead', danger: true }))) return;
+    if (await ui.attempt(() => api.post('/leads/remove', { businessIds: [lead.businessId] }), 'Lead deleted')) reload(true);
   };
   if (error) return <div className="page"><ErrorNote error={error} retry={reload} /></div>;
   if (loading && !data) return <div className="page"><Loading /></div>;
@@ -43,16 +58,17 @@ export default function Pipeline() {
               <div className="col-head"><div className="row between"><span className="strong">{col.label}</span><span className="muted num">{col.count}</span></div>{col.value > 0 && <div className="muted small num">{fmtMoney(col.value, currency)}</div>}</div>
               <div className="col-body">
                 {col.leads.map((l) => (
-                  <div key={l.leadId} className={`card ${drag?.leadId === l.leadId ? 'dragging' : ''}`} draggable onDragStart={(e) => { e.dataTransfer.setData('text/plain', String(l.leadId)); e.dataTransfer.effectAllowed = 'move'; setDrag(l); }} onDragEnd={() => { setDrag(null); setOver(null); }} onClick={() => setOpenId(l.businessId)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setOpenId(l.businessId)}>
+                  <div key={l.leadId} className={`card ${drag?.leadId === l.leadId ? 'dragging' : ''}`} draggable onDragStart={(e) => { e.dataTransfer.setData('text/plain', String(l.leadId)); e.dataTransfer.effectAllowed = 'move'; setDrag(l); }} onDragEnd={() => { setDrag(null); setOver(null); }} onClick={() => setOpenId(l.businessId)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && setOpenId(l.businessId)}>
                     <div className="row" style={{ gap: 10 }}>
                       <ScoreRing score={l.score} cls={l.scoreClass} small />
                       <div className="grow" style={{ minWidth: 0 }}>
                         <div className="strong truncate" title={l.name}>{l.name}</div>
                         <div className="muted small truncate">{[l.industry, l.city || l.foundNear?.split(',')[0]].filter(Boolean).join(', ')}</div>
                       </div>
+                      <button type="button" className="btn ghost icon sm card-del" title="Delete lead" aria-label={`Delete ${l.name}`} onClick={(e) => { e.stopPropagation(); remove(l); }}><Trash2 /></button>
                     </div>
                     {l.dealValue != null && <div className="small num strong" style={{ marginTop: 6 }}>{fmtMoney(l.dealValue, l.currency || currency)}</div>}
-                    <div style={{ marginTop: 6 }}><StatusSelect value={l.status} onChange={(status) => ui.attempt(() => api.patch(`/leads/${l.leadId}`, { status })).then((ok) => ok && reload(true))} /></div>
+                    <div style={{ marginTop: 6 }}><StatusSelect value={l.status} onChange={(status) => move(l, status)} /></div>
                     {l.followUpDate && <div className={`small row ${l.followUpDate <= today ? '' : 'muted'}`} style={{ marginTop: 5, gap: 5, color: l.followUpDate <= today ? 'var(--warn)' : undefined }}><CalendarClock size={13} />Follow up {fmtDate(l.followUpDate)}</div>}
                   </div>
                 ))}
@@ -62,7 +78,35 @@ export default function Pipeline() {
           ))}
         </div>
       )}
+      {winning && <WonDialog lead={winning} currency={winning.currency || currency} onCancel={() => setWinning(null)} onSave={win} />}
       <LeadDrawer businessId={openId} onClose={() => setOpenId(null)} onChanged={() => reload(true)} />
     </div>
+  );
+}
+
+/** Asks what a deal sold for before the lead moves to Won. Cancelling leaves the lead where it was. */
+function WonDialog({ lead, currency, onCancel, onSave }) {
+  const [price, setPrice] = useState(lead.dealValue ?? '');
+  const [busy, setBusy] = useState(false);
+  const valid = price !== '' && Number.isFinite(Number(price)) && Number(price) >= 0;
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!valid || busy) return;
+    setBusy(true);
+    await onSave(Number(price));
+    setBusy(false);
+  };
+  return (
+    <Modal title={`Mark ${lead.name} as won`} onClose={onCancel}
+      footer={<>
+        <button type="button" className="btn" onClick={onCancel}>Cancel</button>
+        <button className="btn primary" form="won-form" disabled={!valid || busy}>Mark as won</button>
+      </>}>
+      <form id="won-form" onSubmit={submit}>
+        <Field label={`Price (${currency})`} help="What the deal sold for. It is saved as the lead's deal value.">
+          <input type="number" min="0" step="any" className="input" autoFocus value={price} onChange={(e) => setPrice(e.target.value)} placeholder="0" />
+        </Field>
+      </form>
+    </Modal>
   );
 }

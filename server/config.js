@@ -62,6 +62,8 @@ export const CONTACT_EMAIL = process.env.CONTACT_EMAIL || '';
 export const USER_AGENT = `MeridianLeads/1.0 (business lead research${CONTACT_EMAIL ? `; ${CONTACT_EMAIL}` : ''})`;
 // Used when auditing business websites: a browser-compatible UA that still identifies the tool.
 export const AUDIT_USER_AGENT = 'Mozilla/5.0 (compatible; MeridianSiteAudit/1.0; website quality check)';
+// Fallback for hosts whose bot protection refuses any non-browser client that claims to be "Mozilla".
+export const AUDIT_USER_AGENT_PLAIN = 'MeridianSiteAudit/1.0 (website quality check)';
 // Sign-in is off by default: the app is a single local workspace. Set REQUIRE_LOGIN=true to use accounts
 // (do this whenever the server is reachable by anyone but you).
 export const REQUIRE_LOGIN = process.env.REQUIRE_LOGIN === 'true';

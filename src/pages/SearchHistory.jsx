@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { GitCompareArrows, MoreHorizontal, Play, RefreshCw, SearchCheck, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { GitCompareArrows, MoreHorizontal, Play, RefreshCw, SearchCheck, Share2, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { api } from '../api.js';
+import { useApp } from '../App.jsx';
+import ShareSearch, { SharedBy } from '../components/ShareSearch.jsx';
 import { ClassBadge, Empty, ErrorNote, Loading, Modal, Pop, Score, SearchStatus, fmtDateTime, fmtNum, useLoad, useUI } from '../ui.jsx';
 
 export default function SearchHistory() {
   const ui = useUI();
+  const app = useApp();
   const navigate = useNavigate();
   const { data, error, loading, reload } = useLoad(() => api.get('/searches'), []);
   const [picked, setPicked] = useState([]);
   const [compare, setCompare] = useState(null);
+  const [sharing, setSharing] = useState(null);
   const searches = data?.searches || [];
   const anyActive = searches.some((s) => ['running', 'queued'].includes(s.status));
   useEffect(() => { if (!anyActive) return undefined; const t = setInterval(() => reload(true), 3000); return () => clearInterval(t); }, [anyActive, reload]);
@@ -70,18 +74,19 @@ export default function SearchHistory() {
           <tbody>{searches.map((s) => (
             <tr key={s.id} className={picked.includes(s.id) ? 'sel' : ''}>
               <td><input type="checkbox" aria-label={`Select ${s.name}`} checked={picked.includes(s.id)} onChange={() => pick(s.id)} /></td>
-              <td><Link to={`/searches/${s.id}`} className="strong">{s.name}</Link><div className="cell-sub">{s.providerName}{s.error ? <span style={{ color: 'var(--warn)' }}>: {s.error.slice(0, 80)}</span> : ''}</div></td>
+              <td><div className="row"><Link to={`/searches/${s.id}`} className="strong">{s.name}</Link><SharedBy search={s} /></div><div className="cell-sub">{s.providerName}{s.error ? <span style={{ color: 'var(--warn)' }}>: {s.error.slice(0, 80)}</span> : ''}</div></td>
               <td><SearchStatus status={s.status} /></td>
               <td className="num">{fmtNum(s.stats.discovered)}</td><td className="num">{fmtNum(s.stats.newlyFound || 0)}</td><td className="num">{fmtNum(s.stats.qualified || 0)}</td><td className="num">{fmtNum(s.stats.highPotential || 0)}</td>
               <td className="nowrap">{fmtDateTime(s.startedAt || s.createdAt)}</td>
               <td style={{ textAlign: 'right' }}>
                 <div className="row" style={{ justifyContent: 'flex-end' }}>
                   {s.resumable && <button className="btn sm" onClick={() => act(() => api.post(`/searches/${s.id}/resume`), 'Search resumed')}><Play />Resume</button>}
-                  <Pop right trigger={({ toggle }) => <button className="btn ghost icon sm" onClick={toggle} aria-label={`Actions for ${s.name}`}><MoreHorizontal /></button>}>
+                  <Pop right fixed trigger={({ toggle }) => <button className="btn ghost icon sm" onClick={toggle} aria-label={`Actions for ${s.name}`}><MoreHorizontal /></button>}>
                     {(close) => (<>
                       <button className="pop-item" onClick={() => { close(); navigate(`/searches/${s.id}`); }}>Open results</button>
                       <button className="pop-item" onClick={() => { close(); rerun(s.id); }}><RefreshCw />Run again with the same filters</button>
                       <button className="pop-item" onClick={() => { close(); editAsNew(s.id); }}><SlidersHorizontal />Edit filters as a new search</button>
+                      {app.loginRequired && !['running', 'queued'].includes(s.status) && <button className="pop-item" onClick={() => { close(); setSharing(s); }}><Share2 />Share with someone{s.sharedWith.length ? ` (sent to ${s.sharedWith.length})` : ''}</button>}
                       {['running', 'queued'].includes(s.status) && <button className="pop-item" onClick={() => { close(); act(() => api.post(`/searches/${s.id}/cancel`), 'Search cancelled'); }}>Cancel search</button>}
                       <div className="pop-sep" /><button className="pop-item danger" onClick={() => { close(); remove(s); }}><Trash2 />Delete</button>
                     </>)}
@@ -93,6 +98,7 @@ export default function SearchHistory() {
         </table></div></div>
       )}
       {compare && <CompareModal c={compare} onClose={() => setCompare(null)} />}
+      {sharing && <ShareSearch search={sharing} onClose={() => setSharing(null)} onShared={() => reload(true)} />}
     </div>
   );
 }

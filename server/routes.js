@@ -12,6 +12,7 @@ import * as crm from './crm.js';
 import { generateOutreach } from './outreach.js';
 import { buildExport, listExports, SCOPES } from './exporter.js';
 import { REQUIRE_LOGIN } from './config.js';
+import * as sharing from './sharing.js';
 
 export const api = Router();
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -36,7 +37,7 @@ api.patch('/auth/profile', h(async (req, res) => {
 }));
 
 // ---------- reference data ----------
-api.get('/taxonomy', (req, res) => res.json({ taxonomy: TAXONOMY.map((c) => ({ id: c.id, label: c.label, subs: c.subs.map((s) => ({ id: s.id, label: s.label })) })) }));
+api.get('/taxonomy', (req, res) => res.json({ taxonomy: TAXONOMY.map((c) => ({ id: c.id, label: c.label, subs: c.subs.map((s) => ({ id: s.id, label: s.label, phrase: s.phrase })) })) }));
 api.get('/geo/countries', (req, res) => res.json({ countries: geo.countries() }));
 api.get('/geo/states', (req, res) => res.json({ states: geo.states(String(req.query.country || '')) }));
 api.get('/geo/cities', (req, res) => res.json({ cities: geo.cities(String(req.query.country || ''), { stateCodes: String(req.query.states || '').split(',').filter(Boolean), q: String(req.query.q || ''), limit: 80 }) }));
@@ -70,6 +71,11 @@ api.patch('/searches/:id', h(async (req, res) => {
   res.json({ ok: true });
 }));
 api.delete('/searches/:id', h(async (req, res) => { await pipeline.deleteSearch(req.user.id, req.params.id); res.json({ ok: true }); }));
+
+// ---------- sharing ----------
+// Sharing sends a copy of a search (results and businesses included) to another account; see sharing.js.
+api.get('/users', h(async (req, res) => res.json({ users: await sharing.listPeople(req.user.id) })));
+api.post('/searches/:id/share', h(async (req, res) => res.json(await sharing.shareSearch(req.user, req.params.id, ids(req.body?.userIds)))));
 
 // ---------- businesses ----------
 api.get('/businesses', h(async (req, res) => res.json(await queryBusinesses(req.user.id, req.query))));

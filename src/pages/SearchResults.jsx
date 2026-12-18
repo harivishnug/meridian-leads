@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight, CircleAlert, CircleStop, Pencil, Play, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleAlert, CircleStop, Pencil, Play, RefreshCw, Share2, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { api } from '../api.js';
+import { useApp } from '../App.jsx';
+import ShareSearch, { SharedBy } from '../components/ShareSearch.jsx';
 import LeadTable, { ExportMenu, exportLeads } from '../components/LeadTable.jsx';
 import { LeadDrawer } from '../components/LeadDetail.jsx';
 import { ErrorNote, Loading, SearchStatus, fmtDateTime, fmtNum, useUI } from '../ui.jsx';
@@ -12,6 +14,7 @@ export default function SearchResults() {
   const { id } = useParams();
   const searchId = id; // ids are Firestore document ids (strings)
   const ui = useUI();
+  const app = useApp();
   const navigate = useNavigate();
   const [search, setSearch] = useState(null);
   const [error, setError] = useState(null);
@@ -19,6 +22,7 @@ export default function SearchResults() {
   const [quick, setQuick] = useState(null);
   const [showFilters, setShowFilters] = useState(false);
   const [showWhy, setShowWhy] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [bump, setBump] = useState(0);
   const prevStatus = useRef(null);
 
@@ -61,14 +65,15 @@ export default function SearchResults() {
     <div className="page">
       <div className="page-head">
         <div className="grow">
-          <div className="row wrap"><h1>{search.name}</h1><button className="btn ghost icon sm" onClick={rename} aria-label="Rename search"><Pencil /></button><SearchStatus status={search.status} /></div>
-          <p>{search.providerName}, started {fmtDateTime(search.startedAt || search.createdAt)}{search.finishedAt && !active ? `, finished ${fmtDateTime(search.finishedAt)}` : ''}</p>
+          <div className="row wrap"><h1>{search.name}</h1><button className="btn ghost icon sm" onClick={rename} aria-label="Rename search"><Pencil /></button><SearchStatus status={search.status} /><SharedBy search={search} /></div>
+          <p>{search.providerName}, started {fmtDateTime(search.startedAt || search.createdAt)}{search.finishedAt && !active ? `, finished ${fmtDateTime(search.finishedAt)}` : ''}{search.sharedWith.length ? `. Shared with ${search.sharedWith.map((p) => p.name || p.email).join(', ')}` : ''}</p>
         </div>
         <div className="row wrap">
           {active && <button className="btn danger" onClick={() => act(() => api.post(`/searches/${searchId}/cancel`), 'Cancelling: work in progress is saved')}><CircleStop />Cancel search</button>}
           {search.resumable && <button className="btn primary" onClick={() => act(() => api.post(`/searches/${searchId}/resume`), 'Search resumed')}><Play />Resume</button>}
           {!active && <button className="btn" onClick={rerun}><RefreshCw />Run again</button>}
           <button className="btn" onClick={() => navigate('/search/new', { state: { config: { ...search.config, name: '' } } })}><SlidersHorizontal />Edit filters as new search</button>
+          {app.loginRequired && !active && <button className="btn" onClick={() => setSharing(true)}><Share2 />Share</button>}
           <ExportMenu label="Export qualified" disabled={!st.qualified} onExport={(format) => exportLeads(ui, { format, scope: 'search_qualified', searchId })} />
           {!active && <button className="btn ghost icon" onClick={remove} aria-label="Delete search"><Trash2 /></button>}
         </div>
@@ -120,6 +125,7 @@ export default function SearchResults() {
 
         <LeadTable scope="results" searchId={searchId} live={active} quick={quick ? (({ key, ...rest }) => rest)(quick) : undefined} onOpen={setOpenId} openId={openId} reloadKey={bump} onChanged={load} />
       </div>
+      {sharing && <ShareSearch search={search} onClose={() => setSharing(false)} onShared={load} />}
       <LeadDrawer businessId={openId} searchId={searchId} onClose={() => setOpenId(null)} onChanged={() => { setBump((b) => b + 1); load(); }} />
     </div>
   );

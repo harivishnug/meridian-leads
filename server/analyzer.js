@@ -2,13 +2,48 @@
 // produces findings. Every finding is labelled `measured` (observed directly: status codes,
 // timings, TLS, tags present) or `heuristic` (an inference from page markup).
 import * as cheerio from 'cheerio';
-import { AUDIT_USER_AGENT } from './config.js';
+import { AUDIT_USER_AGENT, AUDIT_USER_AGENT_PLAIN } from './config.js';
 import { assertPublicUrl, pool, ProviderError } from './http.js';
 import { normalizeUrl, socialFromUrl, cleanEmail } from './normalize.js';
 import { readStructuredData, reviewLinkFrom, REVIEW_SITE_LABELS } from './sitedata.js';
 
 const MAX_BYTES = 1_500_000;
 const HEADERS = { 'User-Agent': AUDIT_USER_AGENT, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'en,*;q=0.5' };
+// Some hosts' bot protection resets the connection or answers 5xx when a client says it is a browser
+// ("Mozilla/5.0 …") but is not one, yet serves a plainly named agent normally. A refused request is
+// therefore tried once more under the plain name, so a live site is not reported as unreachable.
+const PLAIN_HEADERS = { ...HEADERS, 'User-Agent': AUDIT_USER_AGENT_PLAIN };
+const plainHosts = new Set(); // hosts that only answered the plain agent
+const refusedStatus = (status) => status >= 500 || [401, 403, 406, 429].includes(status);
+const refusedError = (err) => err.name !== 'TimeoutError' && err.name !== 'AbortError' && /UND_ERR_SOCKET|ECONNRESET|EPIPE/.test(err.cause?.code || err.code || '');
+
+/** One request. Returns the response and the time spent on a refused first attempt (kept out of timings). */
+async function request(url, { method, timeoutMs, signal }) {
+  const send = (headers) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    return fetch(url, { method, headers, redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  };
+  const host = new URL(url).host;
+  if (plainHosts.has(host)) return { res: await send(PLAIN_HEADERS), wastedMs: 0 };
+  const t0 = performance.now();
+  let res = null, error = null;
+  try { res = await send(HEADERS); } catch (err) { error = err; }
+  if (res && !refusedStatus(res.status)) return { res, wastedMs: 0 };
+  if (error && (signal?.aborted || !refusedError(error))) throw error;
+  const wastedMs = performance.now() - t0;
+  try {
+    const again = await send(PLAIN_HEADERS);
+    if (!refusedStatus(again.status)) {
+      await res?.arrayBuffer().catch(() => {});
+      if (plainHosts.size > 5000) plainHosts.clear();
+      plainHosts.add(host);
+      return { res: again, wastedMs };
+    }
+    await again.arrayBuffer().catch(() => {});
+  } catch { /* the first answer stands */ }
+  if (res) return { res, wastedMs: 0 };
+  throw error;
+}
 
 const CTA_RE = /\b(get|request|free|instant|online)\b.{0,14}\b(quote|estimate|consultation|consult|appointment|callback|call back|inspection|demo)\b|\b(book|schedule|reserve|order)\b.{0,10}\b(now|online|today|appointment|a table|a call|consultation|service|visit)\b|\b(contact us|call us|call now|call today|get in touch|get started|enquire now|enquire|inquire|make an enquiry|request a call|speak to|talk to us|hire us|book now|order now|buy now|shop now|apply now|join now|sign up|start today)\b|\b(angebot anfordern|kontakt aufnehmen|jetzt anfragen|termin (buchen|vereinbaren)|devis gratuit|demander un devis|contactez[- ]nous|prendre rendez[- ]vous|solicitar presupuesto|pedir presupuesto|cont[aá]ctanos|reservar|pe[cç]a (um )?or[cç]amento|fale conosco|richiedi (un )?preventivo|contattaci|prenota|offerte aanvragen|neem contact op)\b/i;
 const CONTACT_LINK_RE = /contact|kontakt|contacto|contato|contatti|get-in-touch|reach-us|enquir|inquir|quote|estimate|book|appointment|devis|angebot|presupuesto/i;
@@ -52,11 +87,11 @@ function decode(buf, contentType) {
 async function fetchPage(startUrl, { timeoutMs = 15000, signal = null, method = 'GET' } = {}) {
   const chain = [];
   let url = startUrl;
-  const started = performance.now();
+  let started = performance.now();
   for (let hop = 0; hop < 7; hop++) {
     await assertPublicUrl(url);
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const res = await fetch(url, { method, headers: HEADERS, redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const { res, wastedMs } = await request(url, { method, timeoutMs, signal });
+    started += wastedMs;
     const ttfbMs = Math.round(performance.now() - started);
     chain.push({ url, status: res.status });
     const loc = res.headers.get('location');

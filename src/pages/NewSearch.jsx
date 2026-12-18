@@ -156,7 +156,18 @@ export default function NewSearch() {
     ind.subs = ind.subs.includes(subId) ? ind.subs.filter((s) => s !== subId) : [...ind.subs, subId];
     if (ind.subs.length === total) ind.subs = [];
   });
-  const visibleInd = app.taxonomy.filter((c) => !indQuery || c.label.toLowerCase().includes(indQuery.toLowerCase()) || c.subs.some((s) => s.label.toLowerCase().includes(indQuery.toLowerCase())));
+  // Picking a subcategory straight from the search box: adds its industry with only that subcategory.
+  const pickSub = (id, subId, total) => update((c) => {
+    const ind = c.industries.find((i) => i.id === id);
+    if (!ind) { c.industries = [...c.industries, { id, subs: [subId] }]; return; }
+    ind.subs = ind.subs.includes(subId) ? ind.subs.filter((s) => s !== subId) : [...ind.subs, subId];
+    if (ind.subs.length === total) ind.subs = [];
+    else if (!ind.subs.length) c.industries = c.industries.filter((i) => i.id !== id);
+  });
+  const indNeedle = indQuery.trim().toLowerCase();
+  const subHit = (s) => s.label.toLowerCase().includes(indNeedle) || (s.phrase || '').toLowerCase().includes(indNeedle);
+  const visibleInd = app.taxonomy.filter((c) => !indNeedle || c.label.toLowerCase().includes(indNeedle) || c.subs.some(subHit));
+  const matchingSubs = indNeedle.length >= 2 ? app.taxonomy.flatMap((c) => c.subs.filter(subHit).map((sub) => ({ sub, c }))).slice(0, 24) : [];
 
   const w = config.website, s = config.social, r = config.reviews, b = config.business;
   const siteOff = w.presence === 'none';
@@ -257,13 +268,24 @@ export default function NewSearch() {
           </Section>
 
           <Section id="industry" icon={Factory} title="Industry" hint="Industries, subcategories, search phrases, keywords" count={countOf('Industry')} open={open.industry} onToggle={toggle}>
-            <div className="input-icon" style={{ maxWidth: 320 }}><Search /><input className="input" placeholder="Find an industry" value={indQuery} onChange={(e) => setIndQuery(e.target.value)} /></div>
+            <div className="input-icon" style={{ maxWidth: 320 }}><Search /><input className="input" placeholder="Find an industry or trade, e.g. ceramic coating" value={indQuery} onChange={(e) => setIndQuery(e.target.value)} /></div>
             <div className="ind-grid">
               {visibleInd.map((c) => (
                 <label key={c.id} className={`ind ${selectedInd.has(c.id) ? 'on' : ''}`}><input type="checkbox" checked={selectedInd.has(c.id)} onChange={() => toggleIndustry(c.id)} /><span className="truncate">{c.label}</span></label>
               ))}
               {!visibleInd.length && <span className="muted">No industry matches “{indQuery}”. Add it as a search phrase below.</span>}
             </div>
+            {matchingSubs.length > 0 && (
+              <div className="stack tight">
+                <span className="label">Matching subcategories <span className="muted" style={{ fontWeight: 400 }}>(pick one to search only that)</span></span>
+                <div className="row wrap">
+                  {matchingSubs.map(({ sub, c }) => {
+                    const sel = selectedInd.get(c.id);
+                    return <button type="button" key={sub.id} className="chip pick" aria-pressed={Boolean(sel && sel.subs.includes(sub.id))} onClick={() => pickSub(c.id, sub.id, c.subs.length)}>{sub.label}<span className="muted" style={{ fontWeight: 400 }}>· {c.label}</span></button>;
+                  })}
+                </div>
+              </div>
+            )}
             {config.industries.length > 0 && (
               <div className="stack tight">
                 <span className="label">Subcategories <span className="muted" style={{ fontWeight: 400 }}>(all are included unless you pick specific ones)</span></span>

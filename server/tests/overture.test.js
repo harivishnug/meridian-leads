@@ -15,11 +15,21 @@ test('plan: one query per industry and area, with categories merged', () => {
   const tasks = overture.plan(config, [houston]);
   assert.equal(tasks.length, 3);
   const roofing = tasks.find((t) => t.payload.industryId === 'roofing').payload;
-  assert.deepEqual(roofing.categories.sort(), ['gutter_service', 'roofing']);
+  assert.deepEqual(roofing.categories.sort(), ['gutter_service', 'roofing', 'siding']);
   const drain = tasks.find((t) => t.payload.industryId === 'plumbing').payload;
-  assert.deepEqual(drain.categories, []);
+  assert.deepEqual(drain.categories, ['septic_service']);
   assert.ok(drain.names.includes('sewer'), 'trades without a category are found by name');
   assert.deepEqual(tasks.find((t) => t.payload.industryId === null).payload.names, ['epoxy floors']);
+});
+
+test('plan: short words like "wrap" only match inside car and sign categories', () => {
+  const config = normalizeConfig({ industries: [{ id: 'auto_detailing', subs: ['auto_detailing.wraps', 'auto_detailing.ceramic'] }] });
+  const [task] = overture.plan(config, [houston]);
+  assert.deepEqual(task.payload.categories, ['vehicle_wrap']);
+  assert.ok(task.payload.names.includes('vinyl wrap') && task.payload.names.includes('ceramic coat'));
+  assert.ok(!task.payload.names.includes('wrap'), 'a bare "wrap" would match sandwich shops');
+  const wrap = task.payload.scoped.find((x) => x.names.includes('wrap'));
+  assert.ok(wrap.within.includes('auto') && wrap.within.includes('sign_making'));
 });
 
 test('rows become listings: status mapped, empty values dropped, social links classified, placeholders never invented', () => {

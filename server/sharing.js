@@ -1,0 +1,111 @@
+// Sharing a search with another account.
+//
+// Everything an account owns lives under users/{uid}, and no request ever reads another account's data.
+// Sharing keeps it that way: it SENDS A COPY. The recipient gets their own search, with its result list and the
+// businesses it found, and from then on the two copies are independent (saving leads, tagging, re-running or
+// deleting on one side never touches the other). Leads, notes, tags and usage are never copied.
+import { C, now, parse, newId, batch } from './store.js';
+import { log } from './log.js';
+import { isRunning } from './pipeline.js';
+import { REQUIRE_LOGIN } from './config.js';
+
+const LOCAL_ID = 'local';
+const MAX_RECIPIENTS = 25;
+const bad = (message, status = 400) => Object.assign(new Error(message), { status });
+const person = (u) => ({ id: u.id, name: u.name || null, email: u.email });
+const label = (u) => u.name || u.email;
+
+/** The other accounts on this instance (anyone who has signed in at least once). Empty when sign-in is off. */
+export async function listPeople(userId) {
+  if (!REQUIRE_LOGIN) return [];
+  return (await C.users().all())
+    .filter((u) => u.id !== userId && u.id !== LOCAL_ID && u.email)
+    .map(person)
+    .sort((a, b) => label(a).localeCompare(label(b)));
+}
+
+/** Who a search came from and who it has been sent to, for the search list and detail. */
+export const shareInfo = (s) => ({
+  sharedBy: parse(s.shared_by), sharedAt: s.shared_at || null,
+  sharedWith: Object.values(parse(s.shared_with, {})).sort((a, b) => (a.at < b.at ? 1 : -1)),
+});
+
+/** Copy one search into `to`'s workspace. Returns the id of their new search. */
+async function copyInto(from, to, s, results, tasks, sourceBiz) {
+  const t = now();
+  const id = newId();
+  const biz = C.businesses(to.id), resultsCol = C.results(to.id, id), tasksCol = C.tasks(to.id, id);
+
+  // The recipient may already hold some of these businesses, under the same id or as another listing of the
+  // same place (matched the way a search does: phone + name, then name + coordinates). Theirs is kept as it is.
+  const mine = await biz.all();
+  const have = new Set(mine.map((b) => b.id));
+  const byPhone = new Map(), byPlace = new Map();
+  const index = (b) => {
+    if (b.phone_e164) byPhone.set(b.phone_e164, [...(byPhone.get(b.phone_e164) || []), b]);
+    if (b.dedupe_key) byPlace.set(b.dedupe_key, b.id);
+  };
+  mine.forEach(index);
+  const sameName = (a, b) => a === b || (a && b && (a.includes(b) || b.includes(a)));
+  const match = (b) => (b.phone_e164 && byPhone.get(b.phone_e164)?.find((r) => sameName(r.name_key, b.name_key))?.id) || (b.dedupe_key && byPlace.get(b.dedupe_key)) || null;
+
+  const out = batch();
+  const flush = async (force) => { if (force || out.size >= 100) await out.commit(); }; // business documents can be large
+  const placed = new Map(); // recipient business id -> its result row
+  for (const r of results) {
+    const b = sourceBiz.get(r.id);
+    if (!b) continue;
+    let target = have.has(b.id) ? b.id : match(b);
+    const isNew = !target;
+    if (isNew) {
+      target = b.id;
+      const { id: _id, ...fields } = b;
+      out.set(biz, target, { ...fields, tags: '[]', first_seen_at: t, seen_count: 1 });
+      have.add(target); index(b);
+      await flush();
+    }
+    const prior = placed.get(target);
+    if (prior && (prior.qualified === 1 || r.qualified !== 1)) continue; // two listings of one business: keep the qualified one
+    placed.set(target, { is_new: prior ? prior.is_new : isNew ? 1 : 0, stage1_pass: r.stage1_pass ?? 0, qualified: r.qualified ?? null, reject_reason: r.reject_reason ?? null, added_at: t });
+  }
+  for (const [bid, row] of placed) { out.set(resultsCol, bid, row); await flush(); }
+  for (const { id: tid, ...task } of tasks) { out.set(tasksCol, tid, task); await flush(); }
+  await flush(true);
+
+  // The search document goes in last, so it only appears in the recipient's history once it is complete.
+  await C.searches(to.id).set(id, {
+    name: s.name, provider: s.provider, config: s.config, plan: s.plan, status: s.status, progress: s.progress, error: s.error,
+    created_at: t, started_at: s.started_at, finished_at: s.finished_at,
+    shared_by: JSON.stringify(person(from)), shared_at: t,
+  });
+  log('info', 'share', `${label(from)} shared the search “${s.name}” with you`, { searchId: id, businesses: placed.size }, to.id);
+  return id;
+}
+
+/** Send a copy of a search to other accounts. `from` is the signed-in user ({ id, name, email }). */
+export async function shareSearch(from, searchId, userIds) {
+  const s = await C.searches(from.id).get(String(searchId));
+  if (!s) throw bad('Search not found.', 404);
+  if (isRunning(s.id) || ['running', 'queued'].includes(s.status)) throw bad('This search is still running. Share it once it has finished, or cancel it first.');
+  const wanted = [...new Set(userIds)].filter((id) => id !== from.id && id !== LOCAL_ID);
+  if (!wanted.length) throw bad('Choose at least one person to share with.');
+  if (wanted.length > MAX_RECIPIENTS) throw bad(`Share with up to ${MAX_RECIPIENTS} people at a time.`);
+  const people = [];
+  for (const id of wanted) {
+    const u = await C.users().get(id);
+    if (!u) throw bad('One of the selected accounts no longer exists. Reload and try again.', 404);
+    people.push(person(u));
+  }
+
+  const [results, tasks, sourceBiz] = await Promise.all([C.results(from.id, s.id).all(), C.tasks(from.id, s.id).all(), C.businesses(from.id).byId()]);
+  const shared = [];
+  const sentTo = parse(s.shared_with, {});
+  for (const to of people) {
+    const copyId = await copyInto(from, to, s, results, tasks, sourceBiz);
+    shared.push({ userId: to.id, searchId: copyId });
+    sentTo[to.id] = { ...to, at: now() };
+  }
+  await C.searches(from.id).update(s.id, { shared_with: JSON.stringify(sentTo) });
+  log('info', 'share', `Shared the search “${s.name}” with ${people.map(label).join(', ')}`, { searchId: s.id }, from.id);
+  return { shared, ...shareInfo({ ...s, shared_with: JSON.stringify(sentTo) }) };
+}
