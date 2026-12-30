@@ -1,20 +1,70 @@
 import { C, now, parse, newId } from './store.js';
-import { LEAD_STATUSES, statusLabel } from '../shared/constants.js';
+import { LEAD_STATUSES, statusLabel, leadStatus } from '../shared/constants.js';
 import { getSettings } from './businesses.js';
+import { timeZoneOf } from './geo.js';
+import { log } from './log.js';
 
 // A lead is stored at users/{uid}/leads/{businessId}: its id IS the business id, so a business can only be saved once
 // (the create call below fails for an existing lead, which replaces the old UNIQUE(user_id, business_id) index).
 
 const bad = (message, status = 400) => Object.assign(new Error(message), { status });
 const VALID = new Set(LEAD_STATUSES.map((s) => s.id));
-const act = (userId, leadId, type, content, meta = null) =>
-  C.activity(userId, leadId).set(newId(), { type, content, meta: meta ? JSON.stringify(meta) : null, created_at: now() });
+const act = (userId, leadId, type, content, meta = null, at = now()) =>
+  C.activity(userId, leadId).set(newId(), { type, content, meta: meta ? JSON.stringify(meta) : null, created_at: at });
 
 const ownLead = async (userId, leadId) => {
   const lead = await C.leads(userId).get(String(leadId));
   if (!lead) throw bad('Lead not found.', 404);
-  return lead;
+  return { ...lead, status: leadStatus(lead.status) };
 };
+
+// ---------- status log ----------
+// Every lead carries `status_log`: the stages it has been in, oldest first, as JSON [{ status, at }]. The first
+// entry is the moment it was saved and the last one is when it entered its current stage. It lives on the lead
+// itself so the pipeline board can show those times without reading each lead's activity.
+const LOG_MAX = 100;
+const byTime = (a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1);
+
+/**
+ * The status log of a lead. A lead saved before the log existed has none stored, so it is rebuilt from the
+ * "created" and "status" entries of its activity (one small read; the caller stores the result).
+ */
+async function statusLog(userId, lead) {
+  const stored = parse(lead.status_log);
+  if (Array.isArray(stored) && stored.length) return stored;
+  const rows = (await C.activity(userId, lead.id).query({ where: [['type', 'in', ['created', 'status']]] })).sort(byTime);
+  const moves = rows.filter((a) => a.type === 'status').map((a) => ({ ...parse(a.meta, {}), at: a.created_at })).filter((m) => m.to);
+  const current = leadStatus(lead.status);
+  const entries = [{ status: leadStatus(moves[0]?.from || current), at: rows.find((a) => a.type === 'created')?.created_at || lead.created_at }];
+  for (const m of moves) if (leadStatus(m.to) !== entries.at(-1).status) entries.push({ status: leadStatus(m.to), at: m.at });
+  // Activity that does not end on the lead's stage (entries lost, or more than were kept): close it with the last change.
+  if (entries.at(-1).status !== current) entries.push({ status: current, at: lead.updated_at || lead.created_at });
+  return entries.slice(-LOG_MAX);
+}
+
+const filling = new Map(); // one rebuild at a time per account, however many board requests arrive together
+/** Give every lead without a status log one, and store it, so this runs once per lead. Returns the logs by lead id. */
+function fillStatusLogs(userId, leads) {
+  if (!filling.has(userId)) {
+    filling.set(userId, (async () => {
+      const done = new Map();
+      try {
+        for (let i = 0; i < leads.length; i += 25) {
+          await Promise.all(leads.slice(i, i + 25).map(async (l) => {
+            const entries = await statusLog(userId, l);
+            await C.leads(userId).update(l.id, { status_log: JSON.stringify(entries) });
+            done.set(l.id, entries);
+          }));
+        }
+      } catch (err) {
+        // The board still loads; the leads not reached show no time and are tried again on the next visit.
+        log('warn', 'crm', `Status times could not be rebuilt for ${leads.length - done.size} of ${leads.length} leads: ${err.message}`, null, userId);
+      }
+      return done;
+    })().finally(() => filling.delete(userId)));
+  }
+  return filling.get(userId);
+}
 
 /** Save businesses as leads. Already-saved businesses are left untouched (no duplicates). */
 export async function saveLeads(userId, businessIds, { source = 'search', searchId = null } = {}) {
@@ -26,9 +76,9 @@ export async function saveLeads(userId, businessIds, { source = 'search', search
     if (!businesses.has(id)) continue;
     const ok = await C.leads(userId).create(id, {
       business_id: id, status: 'new', deal_value: null, currency, follow_up_date: null, source, source_search_id: searchId,
-      drafts: '{}', created_at: t, updated_at: t, last_contacted_at: null,
+      drafts: '{}', created_at: t, updated_at: t, last_contacted_at: null, status_log: JSON.stringify([{ status: 'new', at: t }]),
     });
-    if (ok) { created++; await act(userId, id, 'created', searchId ? 'Saved from a search' : 'Saved'); } else existing++;
+    if (ok) { created++; await act(userId, id, 'created', searchId ? 'Saved from a search' : 'Saved', null, t); } else existing++;
   }
   return { created, existing };
 }
@@ -48,7 +98,8 @@ export async function updateLead(userId, leadId, patch) {
   if (patch.status !== undefined && patch.status !== lead.status) {
     if (!VALID.has(patch.status)) throw bad('Unknown lead status.');
     set.status = patch.status;
-    await act(userId, leadId, 'status', `Status changed from ${statusLabel(lead.status)} to ${statusLabel(patch.status)}`, { from: lead.status, to: patch.status });
+    set.status_log = JSON.stringify([...(await statusLog(userId, lead)), { status: patch.status, at: t }].slice(-LOG_MAX)); // read before the entry below is added
+    await act(userId, leadId, 'status', `Status changed from ${statusLabel(lead.status)} to ${statusLabel(patch.status)}`, { from: lead.status, to: patch.status }, t); // the same moment as the log entry
   }
   if (patch.dealValue !== undefined) {
     const v = patch.dealValue === null || patch.dealValue === '' ? null : Number(patch.dealValue);
@@ -88,7 +139,7 @@ export async function logContact(userId, leadId, { channel, summary }) {
   const t = now();
   await act(userId, leadId, 'contact', String(summary || '').trim().slice(0, 5000) || `Contacted by ${channel}`, { channel });
   await C.leads(userId).update(leadId, { last_contacted_at: t, updated_at: t });
-  if (['new', 'qualified'].includes(lead.status)) return updateLead(userId, leadId, { status: 'contacted' });
+  if (lead.status === 'new') return updateLead(userId, leadId, { status: 'contacted' });
   return leadDetail(userId, leadId);
 }
 
@@ -123,16 +174,29 @@ export async function leadDetail(userId, leadId) {
 }
 export const leadDetailForBusiness = async (userId, businessId) => ((await C.leads(userId).get(businessId)) ? leadDetail(userId, businessId) : null);
 
-/** Every saved lead, grouped for the pipeline board. */
+/**
+ * Every saved lead, grouped for the pipeline board. Each lead carries the details the board's search looks
+ * through (address, tags, website, where it came from); its notes and contact entries come from pipelineHistory.
+ * `statusLog` is every stage the lead has been in with the moment it entered it, `statusAt` the latest of those
+ * moments, and `timeZone` the zone the business is in, so the board can show each time in the lead's own clock.
+ */
 export async function pipeline(userId) {
-  const [leads, businesses] = await Promise.all([C.leads(userId).all(), C.businesses(userId).byId()]);
+  const [leads, businesses, searches] = await Promise.all([C.leads(userId).all(), C.businesses(userId).byId(), C.searches(userId).byId()]);
+  const logged = (l) => { const entries = parse(l.status_log); return Array.isArray(entries) && entries.length ? entries : null; };
+  const unlogged = leads.filter((l) => businesses.has(l.business_id) && !logged(l));
+  const rebuilt = unlogged.length ? await fillStatusLogs(userId, unlogged) : new Map();
   const rows = [];
   for (const l of leads) {
     const b = businesses.get(l.business_id);
     if (!b) continue;
+    const entries = logged(l) || rebuilt.get(l.id) || [];
     rows.push({
-      leadId: l.id, status: l.status, dealValue: l.deal_value, currency: l.currency, followUpDate: l.follow_up_date, updatedAt: l.updated_at, lastContactedAt: l.last_contacted_at,
+      statusLog: entries, statusAt: entries.at(-1)?.at || null, timeZone: timeZoneOf(b),
+      leadId: l.id, status: leadStatus(l.status), dealValue: l.deal_value, currency: l.currency, followUpDate: l.follow_up_date, updatedAt: l.updated_at, lastContactedAt: l.last_contacted_at,
       businessId: b.id, name: b.name, city: b.city, foundNear: b.found_near, industry: b.industry_label, score: b.score, scoreClass: b.score_class, siteCondition: b.site_condition, phone: b.phone, email: b.email,
+      category: b.category, address: b.address, region: b.region, postalCode: b.postal_code, countryCode: b.country_code, phoneE164: b.phone_e164,
+      website: b.website, websiteDomain: b.website_domain, tags: parse(b.tags, []), social: parse(b.social, {}), rating: b.rating, reviewCount: b.review_count,
+      source: l.source, sourceSearch: (l.source_search_id && searches.get(l.source_search_id)?.name) || null, createdAt: l.created_at,
     });
   }
   rows.sort((a, b) => (a.score == null) - (b.score == null) || b.score - a.score);
@@ -140,4 +204,22 @@ export async function pipeline(userId) {
     const inColumn = rows.filter((r) => r.status === s.id);
     return { ...s, leads: inColumn, count: inColumn.length, value: inColumn.reduce((sum, r) => sum + (r.dealValue || 0), 0) };
   });
+}
+
+/**
+ * The notes and contact entries of saved leads, newest first, keyed by lead id: what the pipeline search reads
+ * besides the board itself. `ids` narrows it to some leads (after one lead changed). Status, deal and follow-up
+ * entries are left out: the board already carries their current values.
+ */
+export async function pipelineHistory(userId, ids = null) {
+  const leads = (await C.leads(userId).all()).filter((l) => !ids || ids.includes(l.id));
+  const out = {};
+  for (let i = 0; i < leads.length; i += 25) {
+    await Promise.all(leads.slice(i, i + 25).map(async (l) => {
+      const rows = await C.activity(userId, l.id).query({ where: [['type', 'in', ['note', 'contact']]] });
+      rows.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : a.id < b.id ? 1 : -1));
+      out[l.id] = rows.map((a) => ({ id: a.id, type: a.type, content: a.content, channel: parse(a.meta)?.channel ?? null, createdAt: a.created_at }));
+    }));
+  }
+  return out;
 }

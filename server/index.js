@@ -5,8 +5,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { PORT, HOST, ROOT, IS_PROD, IS_TEST, COOKIE_SECURE, REQUIRE_LOGIN, FIREBASE } from './config.js';
 import { api } from './routes.js';
-import { log } from './log.js';
+import { log, flushUsage } from './log.js';
 import { markInterrupted } from './pipeline.js';
+import { startScheduler } from './scheduler.js';
 import { ready, backendName, projectId } from './store.js';
 import { webConfig } from './auth.js';
 
@@ -72,7 +73,9 @@ if (!IS_TEST) {
     if (REQUIRE_LOGIN && !webConfig()) log('error', 'server', 'REQUIRE_LOGIN=true but FIREBASE_WEB_API_KEY and FIREBASE_PROJECT_ID are not both set, so nobody can sign in. See "Firebase setup" in the README.');
     if (!REQUIRE_LOGIN && !['127.0.0.1', 'localhost', '::1'].includes(HOST)) log('warn', 'server', `Sign-in is off but the server listens on ${HOST}: anyone who can reach it can use your leads and API keys. Set REQUIRE_LOGIN=true.`);
   });
-  const stop = () => { server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); };
+  // Usage counters wait in memory for up to half a minute (see log.js): write them before the process goes.
+  const stop = () => { flushUsage().finally(() => server.close(() => process.exit(0))); setTimeout(() => process.exit(0), 3000).unref(); };
+  startScheduler(); // re-runs searches that are set to repeat
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
   process.on('unhandledRejection', (err) => log('error', 'server', `Unhandled rejection: ${err?.stack || err}`));
 }

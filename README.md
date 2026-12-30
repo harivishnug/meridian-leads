@@ -102,7 +102,7 @@ Copy `.env.example` to `.env`. Every variable is optional in development.
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` | `8787` | Port for the API and, in production, the web app. |
-| `DATA_DIR` | `./data` | Local files only: the DuckDB extension cache and, if `APP_SECRET` is unset, a generated secret. Data lives in Firestore. |
+| `DATA_DIR` | `./data` | Local files: the DuckDB extension cache, a generated secret if `APP_SECRET` is unset and, with `STORE=hybrid`, the search data (`local-store.db`). Keep it on a disk that persists. |
 | `APP_SECRET` | generated | Encrypts provider API keys (AES-256-GCM) before they are stored in Firestore. **Set this in production.** If it changes, stored keys must be entered again. |
 | `CONTACT_EMAIL` | none | Sent in the User-Agent to OpenStreetMap services, as their usage policy asks. |
 | `REQUIRE_LOGIN` | `false` | Off: one local workspace (`users/local`), no accounts, server bound to `127.0.0.1`. On: Firebase Authentication accounts, each with its own data. |
@@ -112,7 +112,8 @@ Copy `.env.example` to `.env`. Every variable is optional in development.
 | `FIREBASE_PROJECT_ID` | none | Your Firebase project. Required. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | none | Path to the service-account key file. Or use `FIREBASE_SERVICE_ACCOUNT_JSON` (the JSON or its base64) for containers. On Google Cloud, Application Default Credentials work with neither. |
 | `FIREBASE_WEB_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_AUTH_DOMAIN` | none | The web app's Firebase settings, handed to the browser for sign-in. Only with `REQUIRE_LOGIN=true`. Auth domain defaults to `<project>.firebaseapp.com`. |
-| `STORE` | `firestore` | `memory` keeps everything in RAM (trials and tests only). |
+| `STORE` | `firestore` | `hybrid` keeps search data in a local file and only accounts, settings, the pipeline and shared searches in Firestore (see [How the data is stored](#how-the-data-is-stored)). `memory` keeps everything in RAM (trials and tests only). |
+| `CACHE_TTL_MINUTES` | `360` | How long a collection read from Firestore is served from memory before it is read again. Each refresh costs one read per document. |
 | `OVERPASS_ENDPOINTS` | public servers | Comma-separated Overpass API URLs. Point this at your own instance for heavy use. |
 | `PAGESPEED_API_KEY` | none | Optional alternative to entering the key in the app. A key saved in the app wins. |
 
@@ -173,16 +174,21 @@ down, open it yourself.
 
 ## Lead score
 
-Six dimensions, weights adjustable under **Settings → Lead scoring**:
+Seven dimensions, weights adjustable under **Settings → Lead scoring**:
 
 | Dimension | Default weight |
 |---|---:|
-| Website quality and redesign opportunity | 30 |
-| Reputation and review presence | 20 |
-| Credibility and establishment | 15 |
-| Social media presence and gaps | 10 |
-| Contactability | 15 |
-| Industry and market suitability | 10 |
+| Website quality and redesign opportunity | 28 |
+| Reputation and review presence | 18 |
+| Credibility and establishment | 12 |
+| Social media presence and gaps | 8 |
+| Contactability | 14 |
+| Industry and market suitability | 8 |
+| Marketing activity and buying signals | 12 |
+
+Buying signals are advertising and analytics tags found in the website source, Google reviews in the
+last 90 days, and whether the owner answers reviews. Until a website is analyzed or reviews are
+fetched they score as neutral, never as zero.
 
 90+ exceptional, 75+ high, 60+ good, 40+ moderate, below that low. A missing website only scores
 well when there are signs of demand (reviews, social activity, contact details). Likely chains are
@@ -242,13 +248,42 @@ Everything a user owns lives under `users/{uid}/…`, so one account can never r
 | `site_cache`, `geocode_cache`, `system_logs` | Shared caches and server-level log entries. |
 
 Firestore cannot join, run `LIKE`, or sort by arbitrary filters, so the table views filter and sort in memory over each collection's cached copy
-(written through on every change, refreshed every 15 minutes). That is why a single server instance is supported.
+(written through on every change, refreshed every six hours, or `CACHE_TTL_MINUTES`). That is why a single server instance is supported.
+
+### Keeping search data on this machine (`STORE=hybrid`)
+
+A search writes several documents for every business it analyses, and the tables re-read whole collections, so on
+Firestore's free plan (about 50,000 reads and 20,000 writes a day) a few large searches can use up the day's quota and
+lock the app until it resets. `STORE=hybrid` moves that data to a local SQLite file, `DATA_DIR/local-store.db`, where
+reads and writes cost nothing:
+
+| Kept in the local file | Kept in Firestore |
+|---|---|
+| Searches, their queries and results | Accounts (`users/{uid}`) |
+| Every business a search found, and its listing changes | Settings and data-source keys |
+| Usage counters, logs, events, export history, schedules | The pipeline: saved leads and their activity |
+| Website and geocode caches | Saved presets and views |
+| | The business record of every saved lead (a copy, kept up to date) |
+| | Every shared search (a copy, sent when it is shared) |
+
+- **Switching on.** Set `STORE=hybrid` and restart. Data already in Firestore is copied to the local file the first time
+  each collection is used (one read per document, once) and is not read from Firestore again. The Firestore copies are
+  left in place; website and geocode caches and logs start empty.
+- **Sharing.** A shared search is written to the recipient's Firestore collections as before, so a recipient on another
+  machine receives it; their server copies it into its own local file within a minute.
+- **One machine holds the searches.** Search history and found businesses exist only in `local-store.db`. Another machine,
+  or a container without a persistent `DATA_DIR`, sees the pipeline and shared searches but not this machine's searches.
+  Back the file up with the rest of `DATA_DIR`.
+- **Switching back.** With `STORE=firestore` the app reads Firestore only, so searches made in hybrid mode are not shown.
 
 ## Operations
 
 - **Health check**: `GET /api/health`.
 - **Costs**: Firestore bills per document read and write. The server reads each collection once and serves tables from memory,
-  and keeps usage as counters, so normal use stays far inside the free tier. A large search writes a few documents per business.
+  and keeps usage as counters written every half minute. A large search still writes several documents per business, which can
+  exceed the free plan's daily quota; `STORE=hybrid` keeps those writes on this machine.
+- **Long searches in development**: `npm run dev` restarts the server whenever a file under `server/` or `shared/` changes,
+  which interrupts a running search and re-reads the cached collections. Use `npm run build && npm start` for a long run.
 - **Logs**: JSON lines on standard output; the same entries are stored in Firestore (expiring after 30 days) and appear under *Settings → System log*.
 - **Interrupted searches**: if the server restarts mid-search, the search is marked interrupted and
   can be resumed from where it stopped.

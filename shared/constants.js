@@ -12,17 +12,32 @@ export const classLabel = (id) => CLASSES.find((c) => c.id === id)?.label || 'â€
 
 export const LEAD_STATUSES = [
   { id: 'new', label: 'New' },
-  { id: 'qualified', label: 'Qualified' },
   { id: 'contacted', label: 'Contacted' },
   { id: 'replied', label: 'Replied' },
   { id: 'interested', label: 'Interested' },
   { id: 'meeting', label: 'Meeting scheduled' },
-  { id: 'proposal', label: 'Proposal sent' },
+  { id: 'proposal', label: 'Quoted' }, // the id is kept from when this stage was "Proposal sent", so stored leads stay in it
   { id: 'won', label: 'Won' },
   { id: 'lost', label: 'Lost' },
   { id: 'not_interested', label: 'Not interested' },
 ];
 export const statusLabel = (id) => LEAD_STATUSES.find((s) => s.id === id)?.label || id;
+/** "Qualified" was once a stage of its own. A lead still stored with it counts as New. */
+export const leadStatus = (id) => (id === 'qualified' ? 'new' : id);
+/** Has this lead been contacted? True once a contact is logged or its status has moved past New. */
+export const isContacted = (lead) => Boolean(lead && (lead.last_contacted_at || leadStatus(lead.status) !== 'new'));
+
+/** Changes Meridian records about a business while searches run. */
+export const EVENT_TYPES = {
+  site_down: 'Website went down',
+  site_back: 'Website is back up',
+  new_business: 'New business found',
+  reviews_up: 'Reviews jumped',
+  website_changed: 'Website changed',
+  closed: 'Closed',
+};
+/** How often a search can re-run on its own, in days. */
+export const SCHEDULE_DAYS = { daily: 1, weekly: 7, monthly: 30 };
 
 export const PLATFORMS = [
   { id: 'facebook', label: 'Facebook' },
@@ -35,7 +50,7 @@ export const PLATFORMS = [
 ];
 export const platformLabel = (id) => PLATFORMS.find((p) => p.id === id)?.label || id;
 
-export const DEFAULT_WEIGHTS = { website: 30, reputation: 20, credibility: 15, social: 10, contact: 15, industry: 10 };
+export const DEFAULT_WEIGHTS = { website: 28, reputation: 18, credibility: 12, social: 8, contact: 14, industry: 8, activity: 12 };
 export const DIMENSIONS = [
   { id: 'website', label: 'Website quality and redesign opportunity' },
   { id: 'reputation', label: 'Reputation and review presence' },
@@ -43,7 +58,28 @@ export const DIMENSIONS = [
   { id: 'social', label: 'Social media presence and gaps' },
   { id: 'contact', label: 'Contactability' },
   { id: 'industry', label: 'Industry and market suitability' },
+  { id: 'activity', label: 'Marketing activity and buying signals' },
 ];
+
+/**
+ * Table columns that measure something, as opposed to naming or grouping it. Sorting by two or three of them
+ * together would do nothing useful one after the other (two firms rarely have exactly the same review count, so
+ * the second column would never get a say), so they are blended into one ranking instead: a business that is
+ * high on both comes first.
+ */
+export const MEASURE_SORTS = ['rating', 'reviews', 'score', 'social', 'dealValue'];
+/**
+ * Group the sort columns into levels, in order. Measures picked next to each other share one level (blended);
+ * every other column is a level of its own, ordering the rows the levels before it leave tied.
+ */
+export function sortLevels(names) {
+  const levels = [];
+  for (const name of names) {
+    const measure = MEASURE_SORTS.includes(name), last = levels.at(-1);
+    if (measure && last?.blend) last.names.push(name); else levels.push({ blend: measure, names: [name] });
+  }
+  return levels;
+}
 
 export const SITE_CONDITIONS = {
   none: 'No website',
@@ -97,7 +133,7 @@ export function defaultSearchConfig() {
     score: { min: 0 },
     options: { analyzeWebsites: true, maxResults: 300, onlyNew: false },
     // Extra data added to what the main source returns. ratings: 'auto' uses a ratings source when one is set up.
-    enrich: { ratings: 'auto', ratingsPages: 1, social: 'off', socialMax: 40, handles: true },
+    enrich: { ratings: 'auto', ratingsPages: 1, social: 'off', socialMax: 40, handles: true, reviews: 'off', reviewsMax: 15 },
   };
 }
 
@@ -200,6 +236,7 @@ export function describeConfig(config, { industryLabel = (id) => id, caps = null
   if (c.options.onlyNew) add('Scope', 'Only businesses not seen in earlier searches');
   if (c.enrich.ratings === 'on') add('Extra data', 'Google ratings and review counts added where found');
   if (c.enrich.social === 'on') add('Extra data', `Instagram looked up by web search for up to ${c.enrich.socialMax} leads`);
+  if (c.enrich.reviews === 'on') add('Extra data', `Recent reviews and owner replies checked for the ${c.enrich.reviewsMax} best leads`);
   return out;
 }
 

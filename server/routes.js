@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { C, now, parse, newId } from './store.js';
-import { log } from './log.js';
+import { log, flushUsage } from './log.js';
 import * as auth from './auth.js';
 import * as geo from './geo.js';
 import { TAXONOMY } from '../shared/taxonomy.js';
-import { normalizeConfig, DEFAULT_SETTINGS, LEAD_STATUSES, FREE_ALLOWANCE } from '../shared/constants.js';
+import { normalizeConfig, DEFAULT_SETTINGS, LEAD_STATUSES, FREE_ALLOWANCE, leadStatus } from '../shared/constants.js';
 import { listProviders, saveProviderConfig, validateProvider, PROVIDERS } from './providers/index.js';
 import * as pipeline from './pipeline.js';
+import * as watch from './watch.js';
 import { queryBusinesses, businessDetail, setTags, allTags, getSettings, saveSettings } from './businesses.js';
 import * as crm from './crm.js';
 import { generateOutreach } from './outreach.js';
@@ -70,6 +71,10 @@ api.patch('/searches/:id', h(async (req, res) => {
   await C.searches(req.user.id).update(req.params.id, { name: name.slice(0, 200) });
   res.json({ ok: true });
 }));
+// Re-run a search on its own: body { every: 'daily' | 'weekly' | 'monthly' | null }.
+api.put('/searches/:id/schedule', h(async (req, res) => res.json({ schedule: await watch.setSchedule(req.user.id, req.params.id, req.body?.every || null) })));
+// What changed for the businesses you have found: one search's re-run, or everything, newest first.
+api.get('/events', h(async (req, res) => res.json({ events: await watch.listEvents(req.user.id, { searchId: req.query.searchId || null, limit: Math.min(100, Number(req.query.limit) || 30) }) })));
 api.delete('/searches/:id', h(async (req, res) => { await pipeline.deleteSearch(req.user.id, req.params.id); res.json({ ok: true }); }));
 
 // ---------- sharing ----------
@@ -95,6 +100,8 @@ api.post('/leads', h(async (req, res) => res.json(await crm.saveLeads(req.user.i
 api.post('/leads/status', h(async (req, res) => res.json({ updated: await crm.setStatus(req.user.id, ids(req.body?.businessIds), req.body?.status, req.body?.searchId || null) })));
 api.post('/leads/remove', h(async (req, res) => res.json({ removed: await crm.removeLeads(req.user.id, ids(req.body?.businessIds)) })));
 api.get('/leads/pipeline', h(async (req, res) => res.json({ columns: await crm.pipeline(req.user.id) })));
+// Notes and contact entries for the pipeline search: every lead's, or only `ids` (comma separated).
+api.get('/leads/pipeline/history', h(async (req, res) => res.json({ history: await crm.pipelineHistory(req.user.id, req.query.ids ? ids(String(req.query.ids).split(',')) : null) })));
 api.patch('/leads/:id', h(async (req, res) => res.json({ lead: await crm.updateLead(req.user.id, req.params.id, req.body || {}) })));
 api.post('/leads/:id/notes', h(async (req, res) => res.json({ lead: await crm.addNote(req.user.id, req.params.id, req.body?.content) })));
 api.post('/leads/:id/contact', h(async (req, res) => res.json({ lead: await crm.logContact(req.user.id, req.params.id, req.body || {}) })));
@@ -161,6 +168,7 @@ api.put('/settings', h(async (req, res) => {
 // Usage is kept as counters (see log.js), so this page costs a handful of reads however much was used.
 api.get('/usage', h(async (req, res) => {
   const uid = req.user.id;
+  await flushUsage(); // units still waiting in memory are written first, so the page is exact
   const settings = await getSettings(uid);
   const monthKey = now().slice(0, 7);
   const monthStart = `${monthKey}-01`;
@@ -202,7 +210,8 @@ api.get('/logs', h(async (req, res) => {
 api.get('/dashboard', h(async (req, res) => {
   const uid = req.user.id;
   await sharing.syncInbox(uid);
-  const [businesses, leads, searches, providers, settings] = await Promise.all([C.businesses(uid).all(), C.leads(uid).all(), C.searches(uid).all(), listProviders(uid), getSettings(uid)]);
+  const [businesses, storedLeads, searches, providers, settings] = await Promise.all([C.businesses(uid).all(), C.leads(uid).all(), C.searches(uid).all(), listProviders(uid), getSettings(uid)]);
+  const leads = storedLeads.map((l) => ({ ...l, status: leadStatus(l.status) }));
   const byId = new Map(businesses.map((b) => [b.id, b]));
   const today = new Date().toISOString().slice(0, 10);
   const soon = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
@@ -226,6 +235,9 @@ api.get('/dashboard', h(async (req, res) => {
       .sort((a, b) => (a.follow_up_date < b.follow_up_date ? -1 : a.follow_up_date > b.follow_up_date ? 1 : 0)).slice(0, 12)
       .map((l) => { const b = byId.get(l.business_id); return { leadId: l.id, followUpDate: l.follow_up_date, status: l.status, businessId: b.id, name: b.name, city: b.city, foundNear: b.found_near, overdue: l.follow_up_date < today }; }),
     recentSearches: await pipeline.listSearches(uid, 6),
+    changes: await watch.listEvents(uid, { limit: 12 }),
+    // Every search, name only, for the "Contact these first" filter.
+    searchOptions: [...searches].sort((x, y) => (x.created_at < y.created_at ? 1 : -1)).map((x) => ({ id: x.id, name: x.name, createdAt: x.created_at })),
     topProspects: (await queryBusinesses(uid, { saved: 'no', minScore: 60, sort: 'score', dir: 'desc', pageSize: 8 })).rows,
     setup: {
       ratingsReady: providers.some((p) => p.can?.ratings && p.ready),

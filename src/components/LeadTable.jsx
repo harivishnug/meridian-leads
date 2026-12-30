@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, BookmarkPlus, Columns3, Download, Filter, LayoutList, Search, Star, Tag, Trash2, UserPlus, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookmarkPlus, Columns3, Download, Filter, LayoutList, Search, Star, Tag, ThumbsDown, Trash2, UserPlus, X } from 'lucide-react';
 import { api } from '../api.js';
 import { ClassBadge, ConditionBadge, Empty, ErrorNote, ExtLink, Field, Loading, NumInput, Pop, Score, Seg, Socials, StatusSelect, Tri, fmtDate, fmtMoney, fmtNum, useUI } from '../ui.jsx';
-import { CLASSES, LEAD_STATUSES, SITE_CONDITIONS } from '../../shared/constants.js';
+import { CLASSES, LEAD_STATUSES, SITE_CONDITIONS, sortLevels } from '../../shared/constants.js';
 
 const COLS = [
   { id: 'name', label: 'Business', sort: 'name', fixed: true },
@@ -28,7 +28,10 @@ const DEFAULT_COLS = {
   results: ['name', 'industry', 'location', 'rating', 'reviews', 'website', 'condition', 'social', 'phone', 'email', 'score', 'class', 'status', 'analyzed'],
   saved: ['name', 'industry', 'location', 'website', 'condition', 'phone', 'email', 'score', 'class', 'status', 'followUp', 'dealValue', 'tags'],
 };
-const EMPTY = { q: '', qualified: '', classes: [], conditions: [], website: '', email: 'any', phone: 'any', social: '', minScore: null, minRating: null, minReviews: null, statuses: [], tags: [], saved: '', isNew: '' };
+const MAX_SORT = 3;
+const TEXT_SORTS = ['name', 'industry', 'location', 'website', 'status']; // these start A to Z; numbers and dates start highest first
+const defaultSort = (scope) => [{ by: scope === 'saved' ? 'saved' : 'score', dir: 'desc', auto: true }];
+const EMPTY = { q: '', qualified: '', classes: [], conditions: [], website: '', email: 'any', phone: 'any', social: '', minScore: null, minRating: null, minReviews: null, statuses: [], tags: [], saved: '', contacted: '', isNew: '' };
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } } };
 const toggleIn = (list, v) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -38,13 +41,16 @@ export function exportLeads(ui, body) {
 
 /**
  * Sortable, filterable, paged lead table backed by the server. Used for search results and saved leads.
- * `quick` lets a parent (the summary strip) push extra filters in.
+ * `quick` lets a parent (the summary strip) push extra filters in. They win over the table's own filters, so when
+ * the user picks a list (qualified / all found / ...) that `quick` rules out, `onQuickClear` asks the parent to drop them.
  */
-export default function LeadTable({ scope = 'results', searchId, quick = {}, live = false, onOpen, openId, reloadKey, onChanged }) {
+export default function LeadTable({ scope = 'results', searchId, quick = {}, onQuickClear, live = false, onOpen, openId, reloadKey, onChanged }) {
   const ui = useUI();
   const viewScope = scope === 'saved' ? 'saved' : 'results';
   const [filters, setFilters] = useState(() => ({ ...EMPTY, qualified: scope === 'results' && searchId ? 'yes' : '' }));
-  const [sort, setSort] = useState({ by: scope === 'saved' ? 'saved' : 'score', dir: 'desc' });
+  // Up to three columns, in the order they were picked: the first decides, each next one breaks the ties before it.
+  // `auto` marks the order the table starts with, which the first header click replaces rather than adds to.
+  const [sort, setSort] = useState(() => defaultSort(scope));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(() => store.get('meridian.pageSize', 50));
   const [cols, setCols] = useState(() => store.get(`meridian.cols.${viewScope}`, DEFAULT_COLS[viewScope]));
@@ -62,7 +68,8 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
     return {
       scope: scope === 'saved' ? 'saved' : undefined, searchId, q: f.q, qualified: f.qualified, classes: f.classes, conditions: f.conditions, website: f.website,
       email: f.email === 'any' ? '' : f.email, phone: f.phone === 'any' ? '' : f.phone, social: f.social, minScore: f.minScore, minRating: f.minRating, minReviews: f.minReviews,
-      statuses: f.statuses, tags: f.tags, saved: f.saved, isNew: f.isNew, followUp: f.followUp, sort: sort.by, dir: sort.dir,
+      statuses: f.statuses, tags: f.tags, saved: f.saved, contacted: f.contacted, isNew: f.isNew, followUp: f.followUp,
+      sort: sort.map((s) => s.by).join(','), dir: sort.map((s) => s.dir).join(','),
     };
   }, [filters, quick, scope, searchId, sort]);
   const paramsKey = JSON.stringify(params);
@@ -93,13 +100,15 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
   const ids = [...sel];
   const allOnPage = rows.length > 0 && rows.every((r) => sel.has(r.id));
   const activeFilters = ['classes', 'conditions', 'statuses', 'tags'].reduce((n, k) => n + (filters[k].length ? 1 : 0), 0)
-    + ['website', 'social', 'saved', 'isNew'].reduce((n, k) => n + (filters[k] ? 1 : 0), 0) + ['email', 'phone'].reduce((n, k) => n + (filters[k] !== 'any' ? 1 : 0), 0)
+    + ['website', 'social', 'saved', 'contacted', 'isNew'].reduce((n, k) => n + (filters[k] ? 1 : 0), 0) + ['email', 'phone'].reduce((n, k) => n + (filters[k] !== 'any' ? 1 : 0), 0)
     + ['minScore', 'minRating', 'minReviews'].reduce((n, k) => n + (filters[k] != null ? 1 : 0), 0);
   const shown = COLS.filter((c) => c.fixed || cols.includes(c.id)).filter((c) => c.id !== 'match' || (scope === 'results' && searchId));
+  const levels = sortLevels(sort.map((s) => s.by));
 
   // ---- actions ----
   const saveLeads = () => ui.attempt(() => api.post('/leads', { businessIds: ids, searchId }), (r) => `${r.created} saved${r.existing ? `, ${r.existing} already in your leads` : ''}`).then((ok) => ok && changed());
   const setStatus = (businessIds, status) => ui.attempt(() => api.post('/leads/status', { businessIds, status, searchId }), businessIds.length > 1 ? `Status updated for ${businessIds.length} leads` : null).then((ok) => ok && changed());
+  const notInterested = () => ui.attempt(() => api.post('/leads/status', { businessIds: ids, status: 'not_interested', searchId }), `${ids.length} marked as not interested`).then((ok) => { if (ok) { setSel(new Set()); changed(); } });
   const addTag = async () => {
     const tag = await ui.prompt({ title: `Tag ${ids.length} business${ids.length === 1 ? '' : 'es'}`, label: 'Tag', placeholder: 'e.g. call first', action: 'Add tag' });
     if (tag && await ui.attempt(() => api.post('/businesses/tags', { ids, add: [tag] }), `Tagged ${ids.length}`)) { changed(); setTags((t) => [...new Set([...t, tag])].sort()); }
@@ -111,10 +120,26 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
   const doExport = (format) => exportLeads(ui, ids.length ? { format, scope: 'selected', ids, searchId } : { format, scope: scope === 'saved' ? 'saved' : 'custom', searchId, filters: params });
   const saveView = async () => {
     const name = await ui.prompt({ title: 'Save this view', label: 'View name', action: 'Save view', body: 'Saves the current filters, sort order and visible columns.' });
-    if (name && await ui.attempt(() => api.post('/views', { scope: viewScope, name, config: { filters, sort, cols } }), 'View saved')) loadViews();
+    if (name && await ui.attempt(() => api.post('/views', { scope: viewScope, name, config: { filters, sort: sort.map(({ by, dir }) => ({ by, dir })), cols } }), 'View saved')) loadViews();
   };
-  const applyView = (v) => { setFilters({ ...EMPTY, ...v.config.filters }); setQText(v.config.filters?.q || ''); if (v.config.sort) setSort(v.config.sort); if (v.config.cols) setCols(v.config.cols); };
-  const sortBy = (c) => c.sort && setSort((s) => (s.by === c.sort ? { by: c.sort, dir: s.dir === 'desc' ? 'asc' : 'desc' } : { by: c.sort, dir: ['name', 'industry', 'location', 'website', 'status'].includes(c.sort) ? 'asc' : 'desc' }));
+  // A view saved before sorting could combine columns holds one { by, dir } rather than a list.
+  const applyView = (v) => { setFilters({ ...EMPTY, ...v.config.filters }); setQText(v.config.filters?.q || ''); const s = [v.config.sort].flat().filter((x) => x?.by); if (s.length) setSort(s.slice(0, MAX_SORT)); if (v.config.cols) setCols(v.config.cols); };
+  // Clicking a header sorts by it; clicking another adds it as the next level, so two or three can be combined.
+  // Clicking a sorted header flips its direction, and once more takes it out of the sort.
+  const sortBy = (c) => c.sort && setSort((s) => {
+    const first = TEXT_SORTS.includes(c.sort) ? 'asc' : 'desc';
+    const picked = s.filter((x) => !x.auto);
+    const i = picked.findIndex((x) => x.by === c.sort);
+    if (i < 0) {
+      // The order the table starts with gives way to the first pick; sorting it the other way is a pick too.
+      const auto = s.find((x) => x.auto && x.by === c.sort);
+      if (auto) return [{ by: c.sort, dir: auto.dir === 'desc' ? 'asc' : 'desc' }];
+      return [...picked.slice(0, MAX_SORT - 1), { by: c.sort, dir: first }];
+    }
+    if (picked[i].dir === first) return picked.map((x, j) => (j === i ? { ...x, dir: first === 'asc' ? 'desc' : 'asc' } : x));
+    const rest = picked.filter((_, j) => j !== i);
+    return rest.length ? rest : defaultSort(scope);
+  });
 
   const cell = (c, r) => {
     switch (c.id) {
@@ -145,7 +170,7 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
       <div className="toolbar">
         <div className="input-icon" style={{ width: 240 }}><Search /><input className="input sm" placeholder="Search name, city, domain, phone" value={qText} onChange={(e) => setQText(e.target.value)} /></div>
         {scope === 'results' && searchId && (
-          <Seg value={filters.qualified} onChange={(v) => set({ qualified: v })} options={[{ value: 'yes', label: 'Qualified' }, { value: '', label: 'All found' }, { value: 'no', label: 'Filtered out' }, { value: 'pending', label: 'Pending' }]} />
+          <Seg value={quick.qualified ?? filters.qualified} onChange={(v) => { if (quick.qualified != null && v !== quick.qualified) onQuickClear?.(); set({ qualified: v }); }} options={[{ value: 'yes', label: 'Qualified' }, { value: '', label: 'All found' }, { value: 'no', label: 'Filtered out' }, { value: 'pending', label: 'Pending' }]} />
         )}
         {scope === 'saved' && <StatusSelect className="select sm" allowEmpty value={filters.statuses[0] || ''} onChange={(v) => set({ statuses: v ? [v] : [] })} />}
 
@@ -158,6 +183,7 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
               <Field label="Phone"><Tri value={filters.phone} yes="Has" no="None" onChange={(v) => set({ phone: v })} /></Field>
               <Field label="Social profiles"><Seg value={filters.social} onChange={(v) => set({ social: v })} options={[{ value: '', label: 'Any' }, { value: 'has', label: 'Has' }, { value: 'none', label: 'None' }]} /></Field>
               {scope !== 'saved' && <Field label="In saved leads"><Seg value={filters.saved} onChange={(v) => set({ saved: v })} options={[{ value: '', label: 'Any' }, { value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }]} /></Field>}
+              <Field label="Contacted leads" help="Contacted means a contact is logged or the status is past New."><Seg value={filters.contacted} onChange={(v) => set({ contacted: v })} options={[{ value: '', label: 'Show' }, { value: 'no', label: 'Hide' }, { value: 'yes', label: 'Only' }]} /></Field>
             </div>
             <div className="grid c3">
               <Field label="Min score"><NumInput className="input sm" max={100} value={filters.minScore} onChange={(v) => set({ minScore: v })} /></Field>
@@ -205,6 +231,7 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
         <div className="bulkbar">
           <span className="strong num">{ids.length} selected</span>
           {scope !== 'saved' && <button className="btn sm" onClick={saveLeads}><UserPlus />Save to leads</button>}
+          {scope !== 'saved' && <button className="btn sm" onClick={notInterested}><ThumbsDown />Not interested</button>}
           <select className="status-select" style={{ height: 28, color: 'var(--ink)' }} value="" onChange={(e) => e.target.value && setStatus(ids, e.target.value)} aria-label="Set status for selected">
             <option value="">Set status…</option>{LEAD_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
@@ -224,11 +251,23 @@ export default function LeadTable({ scope = 'results', searchId, quick = {}, liv
           <table className="t">
             <thead><tr>
               <th style={{ width: 34 }}><input type="checkbox" aria-label="Select all on this page" checked={allOnPage} onChange={() => setSel((s) => { const n = new Set(s); rows.forEach((r) => (allOnPage ? n.delete(r.id) : n.add(r.id))); return n; })} /></th>
-              {shown.map((c) => (
-                <th key={c.id} className={`${c.sort ? 'sortable' : ''} ${c.num ? 'num' : ''}`} onClick={() => sortBy(c)} aria-sort={sort.by === c.sort ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
-                  {c.label}{c.sort && sort.by === c.sort && c.id !== 'class' && <span className="sort">{sort.dir === 'asc' ? <ArrowUp /> : <ArrowDown />}</span>}
-                </th>
-              ))}
+              {shown.map((c) => {
+                const on = c.sort ? sort.find((s) => s.by === c.sort) : null;
+                // Number columns picked together share a level (they are blended); other columns each take the next.
+                const level = on ? levels.findIndex((lv) => lv.names.includes(c.sort)) : -1;
+                const blended = on && levels[level].names.length > 1;
+                const others = blended ? levels[level].names.filter((n) => n !== c.sort).map((n) => COLS.find((x) => x.sort === n)?.label || n) : [];
+                const tip = !c.sort ? undefined
+                  : blended ? `Blended with ${others.join(' and ')} into one ranking: a business high on ${others.length > 1 ? 'all of them' : 'both'} comes first. Click to reverse, click again to remove`
+                  : on && !on.auto ? 'Click to reverse, click again to stop sorting by this column'
+                  : 'Click to sort. Click another column as well to combine them';
+                return (
+                  <th key={c.id} className={`${c.sort ? 'sortable' : ''} ${c.num ? 'num' : ''}`} onClick={() => sortBy(c)} title={tip}
+                    aria-sort={level === 0 ? (on.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                    {c.label}{on && c.id !== 'class' && <span className="sort">{on.dir === 'asc' ? <ArrowUp /> : <ArrowDown />}{blended ? <b className="sort-level">+</b> : levels.length > 1 && <b className="sort-level num">{level + 1}</b>}</span>}
+                  </th>
+                );
+              })}
             </tr></thead>
             <tbody>
               {rows.map((r) => (

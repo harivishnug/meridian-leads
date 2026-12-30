@@ -4,7 +4,7 @@
 // Sharing keeps it that way: it SENDS A COPY. The recipient gets their own search, with its result list and the
 // businesses it found, and from then on the two copies are independent (saving leads, tagging, re-running or
 // deleting on one side never touches the other). Leads, notes, tags and usage are never copied.
-import { C, now, parse, newId, batch } from './store.js';
+import { C, now, parse, newId, batch, pushToCloud, pullShared } from './store.js';
 import { log } from './log.js';
 import { isRunning } from './pipeline.js';
 import { REQUIRE_LOGIN, IS_TEST } from './config.js';
@@ -52,6 +52,7 @@ async function copyInto(from, to, s, results, tasks, sourceBiz) {
   const out = batch();
   const flush = async (force) => { if (force || out.size >= 100) await out.commit(); }; // business documents can be large
   const placed = new Map(); // recipient business id -> its result row
+  const delivered = []; // every document of this delivery, so it can also travel to another machine (see pushToCloud)
   for (const r of results) {
     const b = sourceBiz.get(r.id);
     if (!b) continue;
@@ -61,6 +62,7 @@ async function copyInto(from, to, s, results, tasks, sourceBiz) {
       target = b.id;
       const { id: _id, ...fields } = b;
       out.set(biz, target, { ...fields, tags: '[]', first_seen_at: t, seen_count: 1 });
+      delivered.push(`${biz.path}/${target}`); // only businesses this delivery adds: theirs are never overwritten
       have.add(target); index(b);
       await flush();
     }
@@ -68,8 +70,8 @@ async function copyInto(from, to, s, results, tasks, sourceBiz) {
     if (prior && (prior.qualified === 1 || r.qualified !== 1)) continue; // two listings of one business: keep the qualified one
     placed.set(target, { is_new: prior ? prior.is_new : isNew ? 1 : 0, stage1_pass: r.stage1_pass ?? 0, qualified: r.qualified ?? null, reject_reason: r.reject_reason ?? null, added_at: t });
   }
-  for (const [bid, row] of placed) { out.set(resultsCol, bid, row); await flush(); }
-  for (const { id: tid, ...task } of tasks) { out.set(tasksCol, tid, task); await flush(); }
+  for (const [bid, row] of placed) { out.set(resultsCol, bid, row); delivered.push(`${resultsCol.path}/${bid}`); await flush(); }
+  for (const { id: tid, ...task } of tasks) { out.set(tasksCol, tid, task); delivered.push(`${tasksCol.path}/${tid}`); await flush(); }
   await flush(true);
 
   // The search document goes in last, so it only appears in the recipient's history once it is complete.
@@ -78,6 +80,9 @@ async function copyInto(from, to, s, results, tasks, sourceBiz) {
     created_at: t, started_at: s.started_at, finished_at: s.finished_at,
     shared_by: JSON.stringify(person(from)), shared_at: t,
   });
+  // When search data is kept on this machine, the delivery also goes to the database, where the recipient's own
+  // server picks it up. The search document goes last there too.
+  await pushToCloud([...delivered, `${C.searches(to.id).path}/${id}`]);
   // Tell other server instances that this account received something (see syncInbox). Written last, after the data.
   await C.users().update(to.id, { inbox_rev: id });
   inboxSeen.set(to.id, { rev: id, at: Date.now() }); // this instance's cache already has it
@@ -90,14 +95,21 @@ async function copyInto(from, to, s, results, tasks, sourceBiz) {
 // not show the delivery until the cache aged out. So every delivery stamps the recipient's profile with a new
 // `inbox_rev`, and the pages where new searches show up call syncInbox: one small read, and if the stamp moved
 // (or this process has never looked), the recipient's cached searches and businesses are re-read.
-const INBOX_CHECK_MS = IS_TEST ? 0 : 5000;
+// Those pages refresh every few seconds while a search runs, and each look is a database read, so the stamp is
+// checked at most once a minute: a share from another machine shows up within a minute, not within seconds.
+const INBOX_CHECK_MS = IS_TEST ? 0 : 60e3;
 const inboxSeen = new Map(); // uid -> { rev, at }
 export async function syncInbox(userId) {
   const known = inboxSeen.get(userId);
   if (known && Date.now() - known.at < INBOX_CHECK_MS) return;
+  inboxSeen.set(userId, { rev: known?.rev ?? null, at: Date.now() }); // concurrent requests do not all look
   let rev;
   try { rev = (await C.users().get(userId))?.inbox_rev ?? null; } catch { return; } // best effort: the page still loads
-  if (known ? known.rev !== rev : rev !== null) { C.searches(userId).expire(); C.businesses(userId).expire(); }
+  if (known ? known.rev !== rev : rev !== null) {
+    // With search data kept on this machine, a delivery from elsewhere is still in the database: fetch it first.
+    try { await pullShared(userId); } catch (err) { log('warn', 'share', `Shared searches could not be fetched: ${err.message}`, null, userId); return; }
+    C.searches(userId).expire(); C.businesses(userId).expire();
+  }
   inboxSeen.set(userId, { rev, at: Date.now() });
 }
 

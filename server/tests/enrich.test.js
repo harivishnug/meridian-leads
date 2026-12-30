@@ -15,6 +15,11 @@ import { pickProfile, matchHandles, sameBusiness, nameTokens, profileQuery } fro
 import { stage1, stage2 } from '../filters.js';
 import { scoreLead } from '../scoring.js';
 import { normalizeConfig } from '../../shared/constants.js';
+import { upsertListing } from '../businesses.js';
+import { C } from '../store.js';
+import { recordListingChanges, recordSiteChange, listEvents, setSchedule, runDueSchedules } from '../watch.js';
+import { parseHours, approachFor } from '../approach.js';
+import { activitySignals } from '../signals.js';
 
 // ---------------------------------------------------------------- pure pieces
 
@@ -114,6 +119,111 @@ test('open-data handles attach only to the same business', () => {
   assert.deepEqual(m.get('a'), { social: { instagram: 'https://www.instagram.com/homecoinroofing', x: 'https://x.com/homecoinroofers', facebook: 'https://www.facebook.com/111585458248602' }, email: 'hi@homecoinroofing.com' });
   assert.deepEqual(m.get('b').social, { instagram: 'https://www.instagram.com/tiptoptx' }, 'matched by name within about 100 m');
   assert.equal(m.has('c'), false, 'a shared phone number with a different name is not a match');
+});
+
+test('a Google listing’s website replaces an older one from open map data, and stays', async () => {
+  const uid = 'uid_site';
+  const meta = (provider) => ({ provider, industryId: 'roofing', industryLabel: 'Roofing contractors', areaLabel: 'Leeds', countryCode: 'GB', caps: { ratings: false } });
+  const item = (providerId, website) => ({ providerId, name: 'Kestrel Roofing', lat: 53.8, lng: -1.55, phone: '0113 496 0300', website, social: {} });
+  const site = async (id) => { const b = await C.businesses(uid).get(id); return [b.website, b.website_source, b.site_condition]; };
+
+  const { id } = await upsertListing(uid, item('k1', 'http://kestrel-old.example'), meta('plain'));
+  assert.deepEqual(await site(id), ['http://kestrel-old.example', 'plain', 'pending']);
+  await C.businesses(uid).update(id, { site_condition: 'outdated', analysis_status: 'done' });
+
+  let r = await upsertListing(uid, item('gk', 'https://www.kestrel-old.example/'), meta('rater'));
+  assert.equal(r.id, id, 'merged into the same business');
+  assert.equal(r.siteChanged, false, 'the same site written another way is left alone');
+
+  r = await upsertListing(uid, item('gk', 'https://kestrelroofing.example/'), meta('rater'));
+  assert.deepEqual([r.siteChanged, r.changed], [true, ['website']]);
+  assert.deepEqual(await site(id), ['https://kestrelroofing.example', 'rater', 'pending'], 'Google’s website wins and is analysed again');
+  const log = await C.changes(uid, id).all();
+  assert.deepEqual(log.map((c) => [c.field, c.old_value, c.new_value]), [['website', 'http://kestrel-old.example', 'https://kestrelroofing.example']]);
+
+  r = await upsertListing(uid, item('k1', 'http://kestrel-old.example'), meta('plain'));
+  assert.equal(r.siteChanged, false);
+  assert.equal((await site(id))[0], 'https://kestrelroofing.example', 'the open-data listing does not put the old website back');
+
+  r = await upsertListing(uid, item('gk', 'https://www.facebook.com/kestrelroofing'), meta('rater'));
+  assert.equal((await site(id))[0], 'https://kestrelroofing.example', 'a social page is not a website');
+});
+
+test('changes worth acting on are recorded as events: review jumps, a site going down, a closure', async () => {
+  const uid = 'uid_events';
+  const meta = (provider) => ({ provider, industryId: 'roofing', industryLabel: 'Roofing contractors', areaLabel: 'Leeds', countryCode: 'GB', caps: { ratings: true } });
+  const item = (over) => ({ providerId: 'e1', name: 'Osprey Roofing', lat: 53.8, lng: -1.55, phone: '0113 496 0400', website: 'https://osprey.example', rating: 4.5, reviewCount: 40, businessStatus: 'OPERATIONAL', social: {}, ...over });
+  const { id } = await upsertListing(uid, item(), meta('rater'));
+  const biz = { id, name: 'Osprey Roofing' };
+
+  let r = await upsertListing(uid, item({ reviewCount: 41 }), meta('rater'));
+  await recordListingChanges(uid, biz, r.changes, 's1');
+  assert.equal((await listEvents(uid)).length, 0, 'one more review is not a jump');
+
+  r = await upsertListing(uid, item({ reviewCount: 52, businessStatus: 'CLOSED_TEMPORARILY' }), meta('rater'));
+  await recordListingChanges(uid, biz, r.changes, 's1');
+  await recordSiteChange(uid, biz, 'outdated', { condition: 'unreachable', error: 'The homepage returns HTTP 500' }, 's1');
+  await recordSiteChange(uid, biz, 'pending', { condition: 'unreachable', error: 'x' }, 's1'); // never seen working: not news
+  const events = await listEvents(uid, { searchId: 's1' });
+  assert.deepEqual(events.map((e) => [e.type, e.detail]).sort(), [
+    ['closed', 'Listed as temporarily closed'], ['reviews_up', '11 new reviews (41 → 52)'], ['site_down', 'The homepage returns HTTP 500'],
+  ]);
+  assert.equal(events[0].name, 'Osprey Roofing');
+  assert.equal((await listEvents(uid, { searchId: 'other' })).length, 0);
+});
+
+test('a scheduled search re-runs when due, moves its date on, and stops when switched off', async () => {
+  const uid = 'uid_sched';
+  await C.searches(uid).set('orig', { name: 'Roofers in Leeds', config: '{}', status: 'completed', created_at: '2026-01-01T00:00:00Z' });
+  await C.searches(uid).set('run1', { name: 'Roofers in Leeds (re-run)', config: '{}', status: 'completed', rerun_of: 'orig', created_at: '2026-01-08T00:00:00Z' });
+  await assert.rejects(() => setSchedule(uid, 'orig', 'hourly'), /daily, weekly or monthly/);
+  const sch = await setSchedule(uid, 'run1', 'weekly');
+  assert.equal(sch.searchId, 'orig', 'a schedule set on a re-run belongs to the original search');
+
+  const runs = [];
+  const run = async (userId, searchId) => { runs.push([userId, searchId]); return `new${runs.length}`; };
+  assert.equal(await runDueSchedules({ run, busy: () => false }), 0, 'not due yet');
+  const inEightDays = Date.now() + 8 * 864e5;
+  assert.equal(await runDueSchedules({ run, busy: () => false, at: inEightDays }), 1);
+  assert.deepEqual(runs, [[uid, 'orig']]);
+  assert.equal(await runDueSchedules({ run, busy: () => false, at: inEightDays }), 0, 'the date moved on');
+  const stored = JSON.parse((await C.searches(uid).get('orig')).schedule);
+  assert.equal(stored.last_run_id, 'new1');
+  assert.ok(Date.parse(stored.next_at) > inEightDays + 6 * 864e5);
+
+  // A run that cannot start (budget used up, source removed) is recorded and tried again next period.
+  const fail = async () => { throw new Error('This month’s request budget is used up.'); };
+  assert.equal(await runDueSchedules({ run: fail, busy: () => false, at: inEightDays + 8 * 864e5 }), 0);
+  assert.match(JSON.parse((await C.searches(uid).get('orig')).schedule).last_error, /budget/);
+
+  assert.equal(await setSchedule(uid, 'orig', null), null);
+  assert.equal(await runDueSchedules({ run, busy: () => false, at: inEightDays + 60 * 864e5 }), 0);
+  assert.equal(runs.length, 1);
+});
+
+test('best approach: channel and time follow the trade, the hours and how the business shows up online', () => {
+  assert.deepEqual(parseHours(['Monday: 8 AM–6 PM', 'Saturday: 9:30 AM–1 PM', 'Sunday: Closed']), { 1: [480, 1080], 6: [570, 780] });
+  assert.deepEqual(parseHours(['Mo-Fr 08:00-17:00; Sa 09:00-12:00; Su off'])[5], [480, 1020]);
+  assert.equal(parseHours(['by appointment']), null);
+  const none = { marketing: null, reviews: null, replies: null };
+
+  const roofer = approachFor({ industry_id: 'roofing', hours: ['Mo-Fr 08:00-17:00'], phone: '0113 496 0000', email: 'office@roof.example', social: {}, has_website: 1 }, none);
+  assert.equal(roofer.channel.id, 'phone');
+  assert.match(roofer.bestTime.text, /07:30–09:00/);
+  assert.equal(roofer.alternatives[0].id, 'email');
+
+  const cafe = approachFor({ industry_id: 'restaurants', hours: null, phone: '0113 496 0001', social: { instagram: 'https://www.instagram.com/cafe' }, has_website: 0, site_condition: 'social_only' }, none);
+  assert.equal(cafe.channel.id, 'instagram', 'a business that lives on Instagram is approached there');
+  assert.match(cafe.bestTime.text, /between lunch and dinner/);
+  assert.match(cafe.bestTime.basis, /No opening hours on record/);
+
+  const days = (n) => new Date(Date.now() - n * 864e5).toISOString();
+  const dentist = { industry_id: 'dental', hours: ['Monday: 9 AM–5 PM'], phone: '0113 496 0002', email: 'hello@smile.example', social: {}, has_website: 1, reviews: [{ rating: 5, publishedAt: days(4), replied: true, repliedAt: days(3) }] };
+  const plan = approachFor(dentist, activitySignals(dentist));
+  assert.equal(plan.channel.id, 'email');
+  assert.ok(plan.channel.why.some((w) => /answers reviews in writing/.test(w)));
+  assert.match(plan.bestTime.text, /10:00–11:30/);
+  assert.equal(approachFor({ industry_id: 'roofing', social: {} }, none).channel, null, 'nothing on record: no channel is invented');
 });
 
 test('same-business check for linking a lead to its Google listing', () => {

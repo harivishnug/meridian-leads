@@ -1,6 +1,7 @@
 // Lead qualification: a 0–100 score built from six weighted dimensions, with the reasons behind it.
 import { DEFAULT_WEIGHTS, DIMENSIONS, classify, platformLabel } from '../shared/constants.js';
 import { industryFit } from '../shared/taxonomy.js';
+import { activitySignals, RECENT_DAYS } from './signals.js';
 
 const clamp = (v) => Math.max(0, Math.min(1, v));
 // Lower-case a sentence start for use mid-sentence, leaving proper nouns and acronyms alone.
@@ -55,7 +56,14 @@ export function scoreLead(b, weights = DEFAULT_WEIGHTS) {
       (v >= 0.75 ? positives : cautions).push(notes[0]);
     } else if (cond === 'pending' || cond === 'not_analyzed') { v = 0.4; notes.push('Website not analyzed, so the redesign opportunity is unknown'); }
     else if (cond === 'blocked') { v = 0.35; notes.push('Website could not be analyzed'); }
-    else if (cond === 'unreachable') { v = 0.9; notes.push(`Website does not load: ${a?.error || 'unreachable'}`); positives.push('Website is down or broken'); }
+    // A listed address that does not load is usually an out-of-date listing (lapsed domain, moved site), not a
+    // broken website the business would pay to fix. It scores below a site that could not be read: nothing about
+    // the business's real website is known, and the rest of the listing may be stale too.
+    else if (cond === 'unreachable') {
+      v = 0.2;
+      notes.push(`The listed website address does not load (${a?.error || 'unreachable'})`, 'Not counted as a redesign opportunity: the listing may be out of date, or the business may have moved to another address');
+      cautions.push('Listed website address does not load, so the listing may be out of date');
+    }
     else {
       const w = [
         [f.outdated, 0.28, 'Existing website appears outdated'],
@@ -117,7 +125,7 @@ export function scoreLead(b, weights = DEFAULT_WEIGHTS) {
   // 4. Social media presence and gaps
   {
     let v, notes = [];
-    const weakSite = !b.has_website || ['outdated', 'needs_work', 'unreachable', 'social_only'].includes(cond);
+    const weakSite = !b.has_website || ['outdated', 'needs_work', 'social_only'].includes(cond);
     if (platforms.length && weakSite) { v = 1; notes.push(`Active on ${platforms.map(platformLabel).join(', ')} while the website lags behind`); if (b.has_website) positives.push(`${platforms.map(platformLabel).join(' and ')} profile available`); }
     else if (platforms.length) { v = cond === 'good' ? 0.5 : 0.7; notes.push(`Profiles found: ${platforms.map(platformLabel).join(', ')}`); }
     else { v = a?.ok ? 0.45 : 0.35; notes.push(a?.ok ? 'No social profiles linked from the website or listing (they may still exist)' : 'No social profiles found on the listing (they may still exist)'); }
@@ -140,6 +148,35 @@ export function scoreLead(b, weights = DEFAULT_WEIGHTS) {
   {
     const fit = industryFit(b.industry_id);
     dims.industry = { value: fit, notes: [b.industry_id ? `${b.industry_label || 'Industry'}: ${fit >= 0.9 ? 'strong' : fit >= 0.75 ? 'good' : 'moderate'} fit for custom website work` : 'Found by custom keyword; default suitability applied'] };
+  }
+
+  // 7. Marketing activity and buying signals: is the owner active, and already paying for marketing?
+  {
+    const s = activitySignals(b);
+    let v = 0.3;
+    const notes = [];
+    if (s.marketing) {
+      const { ads, analytics, tools } = s.marketing;
+      if (ads.length) { v += 0.35; notes.push(`Pays for advertising: ${ads.join(', ')} found on the website`); positives.push(`Already spends on marketing (${ads.join(', ')})`); }
+      else if (analytics.length) { v += 0.12; notes.push(`Measures its website traffic (${analytics.join(', ')}); no advertising tag found`); }
+      else notes.push('No advertising or analytics tags in the website source');
+      if (tools.length) { v += 0.08; notes.push(`Lead tools on the website: ${tools.join(', ').toLowerCase()}`); }
+    }
+    if (s.reviews) {
+      const { recent, atLeast, sample, latestAt } = s.reviews;
+      const n = `${recent}${atLeast ? ' or more' : ''} review${recent === 1 && !atLeast ? '' : 's'} in the last ${RECENT_DAYS} days`;
+      if (recent >= 3) { v += 0.25; notes.push(`Busy right now: ${n}`); positives.push(`Customers are active now (${n})`); }
+      else if (recent >= 1) { v += 0.15; notes.push(`Some recent activity: ${n}`); }
+      else if (sample) { v -= 0.1; notes.push(`No reviews in the last ${RECENT_DAYS} days${latestAt ? ` (latest in ${String(latestAt).slice(0, 7)})` : ''}`); cautions.push('No recent reviews: the business may be quiet'); }
+    }
+    if (s.replies) {
+      const { replied, of } = s.replies;
+      if (replied / of >= 0.5) { v += 0.2; notes.push(of === 1 ? 'Owner answered the newest review' : `Owner answered ${replied} of the ${of} newest reviews`); positives.push('Owner replies to reviews'); }
+      else if (replied) { v += 0.1; notes.push(of === 1 ? 'Owner answered the newest review' : `Owner answered ${replied} of the ${of} newest reviews`); }
+      else notes.push(of === 1 ? 'Owner has not answered the newest review' : `Owner has not answered any of the ${of} newest reviews`);
+    }
+    if (!s.marketing && !s.reviews) { v = 0.4; notes.push(`Not known yet: ${b.has_website ? 'marketing tags are read when the website is analyzed, and ' : ''}recent reviews and owner replies appear once the Google reviews are fetched`); }
+    dims.activity = { value: clamp(v), notes };
   }
 
   const totalWeight = DIMENSIONS.reduce((s, d) => s + (Number(weights[d.id]) || 0), 0) || 1;

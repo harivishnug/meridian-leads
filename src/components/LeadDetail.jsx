@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarClock, CircleAlert, CircleCheck, CircleDot, CircleHelp, CircleX, Copy, ExternalLink, Info, Mail, MapPin, MessageSquare, NotebookPen, PhoneCall, RefreshCw, RotateCcw, Save, Star, TriangleAlert, UserPlus, X } from 'lucide-react';
+import { CalendarClock, CircleAlert, CircleCheck, CircleDot, CircleHelp, CircleX, Copy, ExternalLink, Info, Mail, MapPin, MessageSquare, NotebookPen, PhoneCall, RefreshCw, RotateCcw, Save, Star, ThumbsDown, TriangleAlert, UserPlus, X } from 'lucide-react';
 import { api } from '../api.js';
 import { useApp } from '../App.jsx';
 import { ClassBadge, ConditionBadge, ErrorNote, ExtLink, Field, Loading, StatusSelect, TagInput, fmtDate, fmtDateTime, fmtNum, timeAgo, useLoad, useUI } from '../ui.jsx';
@@ -29,13 +29,17 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
   const { business: b, lead, outreach } = data;
   const refresh = async () => { await reload(true); onChanged?.(); };
   const mapsSearch = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([b.name, b.address || b.city || b.foundNear].filter(Boolean).join(', '))}`;
+  // One Google Maps link only: the listing itself when it is known, otherwise a search for the business.
+  const onGoogle = /^https:\/\/(www\.|maps\.)?google\.[a-z.]+\//.test(b.mapsUrl || '');
 
   const save = () => ui.attempt(() => api.post('/leads', { businessIds: [b.id], searchId }), 'Saved to your leads').then((ok) => ok && refresh());
   const setStatus = (status) => ui.attempt(() => api.post('/leads/status', { businessIds: [b.id], status, searchId })).then((ok) => ok && refresh());
+  // One click to rule a business out: it is saved with the status Not interested, so it stops showing up as a prospect.
+  const notInterested = () => ui.attempt(() => api.post('/leads/status', { businessIds: [b.id], status: 'not_interested', searchId }), `${b.name} marked as not interested`).then((ok) => ok && refresh());
   const reviewSource = app.providers.find((x) => x.can?.reviews && x.ready) || null;
   const loadReviews = async () => {
     setBusy('reviews');
-    await ui.attempt(() => api.post(`/businesses/${b.id}/reviews`), (r) => (r.reviews ? `Loaded ${r.reviews} recent Google reviews` : 'Google rating updated; this listing has no written reviews'));
+    await ui.attempt(() => api.post(`/businesses/${b.id}/reviews`), (r) => `${r.reviews ? `Loaded ${r.reviews} recent Google reviews` : 'Google rating updated; this listing has no written reviews'}${r.website ? '. Website updated from the Google listing' : ''}`);
     setBusy(null); refresh();
   };
   const reanalyze = async () => { setBusy('analyze'); await ui.attempt(() => api.post(`/businesses/${b.id}/analyze`), 'Website analyzed'); setBusy(null); refresh(); };
@@ -57,7 +61,7 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
         <div className="row wrap" style={{ marginTop: 12, gap: 14 }}>
           <div className="row" style={{ gap: 10 }}><span className="score-big">{b.score ?? '—'}</span><div><ClassBadge id={b.scoreClass} /><div className="muted small" style={{ marginTop: 2 }}>Lead score of 100</div></div></div>
           <div className="grow" />
-          {lead ? <div className="row"><span className="muted small">Status</span><StatusSelect value={lead.status} onChange={setStatus} className="select sm" /></div> : <button className="btn primary" onClick={save}><UserPlus />Save to leads</button>}
+          {lead ? <div className="row"><span className="muted small">Status</span><StatusSelect value={lead.status} onChange={setStatus} className="select sm" /></div> : <div className="row"><button className="btn" onClick={notInterested}><ThumbsDown />Not interested</button><button className="btn primary" onClick={save}><UserPlus />Save to leads</button></div>}
         </div>
         {b.scoreDetail?.headline && <p style={{ marginTop: 10, color: 'var(--ink-2)' }}>{b.scoreDetail.headline}</p>}
         <div className="tabs" role="tablist">{TABS.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}{id === 'crm' && lead?.activity.length ? ` (${lead.activity.length})` : ''}</button>)}</div>
@@ -74,7 +78,7 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
                 <dt>Phone</dt><dd>{b.phone ? <a href={`tel:${b.phoneE164 || b.phone}`}>{b.phone}</a> : <span className="muted">Not available</span>}</dd>
                 <dt>Email</dt><dd>{b.email ? <><a href={`mailto:${b.email}`}>{b.email}</a> <span className="muted small">(from the {b.emailSource === 'website' ? 'business website' : 'listing'})</span></> : <span className="muted">No public email found</span>}</dd>
                 <dt>Website</dt><dd>{b.website ? <ExtLink href={b.website}>{b.website}</ExtLink> : <span className="muted">{b.siteCondition === 'social_only' ? 'Uses a social page instead of a website' : 'None on the listing'}</span>}</dd>
-                <dt>Listing</dt><dd className="row wrap">{b.mapsUrl && <ExtLink href={b.mapsUrl}>{b.provider === 'osm' ? 'View on OpenStreetMap' : 'View on Google Maps'}</ExtLink>}<ExtLink href={mapsSearch}>Look up on Google Maps</ExtLink></dd>
+                <dt>Listing</dt><dd className="row wrap">{onGoogle ? <ExtLink href={b.mapsUrl}>View on Google Maps</ExtLink> : <>{b.mapsUrl && <ExtLink href={b.mapsUrl}>View on OpenStreetMap</ExtLink>}<ExtLink href={mapsSearch}>Find on Google Maps</ExtLink></>}</dd>
                 <dt>Operating status</dt><dd>{b.businessStatus ? STATUS_TEXT[b.businessStatus] || b.businessStatus : <span className="muted">Not reported by {SOURCE[b.provider]}</span>}{b.openNow != null && <span className="muted"> ({b.openNow ? 'open now' : 'closed right now'})</span>}</dd>
                 {b.hours && <><dt>Opening hours</dt><dd className="small">{b.hours.map((h, i) => <div key={i}>{h}</div>)}</dd></>}
                 <dt>Ownership</dt><dd>{b.isChain ? <>Likely a chain <span className="muted">({b.chainEvidence})</span></> : 'No sign of a chain'}</dd>
@@ -97,10 +101,12 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
               {b.reviews?.length > 0 && (
                 <div style={{ marginTop: 12 }}>
                   <div className="label" style={{ marginBottom: 6 }}>Newest Google reviews ({b.reviews.length}{b.reviewCount != null ? ` of ${fmtNum(b.reviewCount)}` : ''})</div>
-                  <div className="stack tight">{b.reviews.map((r, i) => <div key={i} className="notice"><div><span className="strong">{r.rating}★</span> <span className="muted small">{r.when || fmtDate(r.publishedAt)}</span><div className="small">{r.text || <span className="muted">No text</span>}</div></div></div>)}</div>
+                  <div className="stack tight">{b.reviews.map((r, i) => <div key={i} className="notice"><div><span className="strong">{r.rating}★</span> <span className="muted small">{r.when || fmtDate(r.publishedAt)}</span>{r.replied && <span className="badge ok" style={{ marginLeft: 8, height: 18 }}>Owner replied</span>}<div className="small">{r.text || <span className="muted">No text</span>}</div></div></div>)}</div>
                 </div>
               )}
             </section>
+
+            <ActivitySection b={b} canFetch={Boolean(reviewSource)} />
 
             <section>
               <h3 style={{ marginBottom: 8 }}>Tags</h3>
@@ -166,6 +172,40 @@ export default function LeadDetail({ businessId, searchId, onClose, onChanged, p
   );
 }
 
+const CHANNEL_HREF = { email: (t) => `mailto:${t}`, phone: (t) => `tel:${t}`, whatsapp: (t) => t, instagram: (t) => t, facebook: (t) => t, form: (t) => t };
+const channelLink = (c) => (c.id === 'email' || c.id === 'phone' ? <a href={CHANNEL_HREF[c.id](c.target)}>{c.target}</a> : <ExtLink href={c.target}>{c.target.replace(/^https?:\/\/(www\.)?/, '').slice(0, 48)}</ExtLink>);
+
+/** Is the owner active and already marketing, and how and when is this business best approached? */
+function ActivitySection({ b, canFetch }) {
+  const { marketing, reviews, replies } = b.activity;
+  const ap = b.approach;
+  const tags = marketing ? [...marketing.ads, ...marketing.analytics, ...marketing.tools] : [];
+  const unknown = (text) => <span className="muted">{text}</span>;
+  return (
+    <section>
+      <h3 style={{ marginBottom: 10 }}>Activity and best approach</h3>
+      <dl className="facts">
+        <dt>Marketing spend</dt>
+        <dd>{!marketing ? unknown(b.hasWebsite ? 'Not checked yet. Analyze the website again to read its marketing tags.' : 'No website to read tags from')
+          : !tags.length ? unknown('No advertising or analytics tags in the website source')
+          : <>{marketing.ads.length > 0 && <div><span className="badge ok">Pays for ads</span> {marketing.ads.join(', ')}</div>}{marketing.analytics.length > 0 && <div>Tracks visitors with {marketing.analytics.join(', ')}</div>}{marketing.tools.length > 0 && <div>Also uses {marketing.tools.join(', ').toLowerCase()}</div>}</>}</dd>
+        <dt>Recent reviews</dt>
+        <dd>{!reviews ? unknown(canFetch ? 'Not checked yet. Use “Get Google rating and reviews” above.' : 'Needs a ratings source (SerpApi or Serper) under Data sources')
+          : reviews.sample === 0 ? unknown('This listing has no written reviews')
+          : <><b>{reviews.recent}{reviews.atLeast ? ' or more' : ''}</b> in the last 90 days{reviews.latestAt ? <span className="muted">, latest {fmtDate(reviews.latestAt)}</span> : ''}</>}</dd>
+        <dt>Owner replies</dt>
+        <dd>{!replies ? unknown(reviews?.sample ? 'Not recorded for these reviews. Refresh the Google reviews to see replies.' : 'Not checked yet')
+          : <>{replies.of === 1 ? (replies.replied ? 'Answered the newest review' : 'Has not answered the newest review') : replies.replied ? <>Answered <b>{replies.replied} of the {replies.of}</b> newest reviews</> : `Has not answered any of the ${replies.of} newest reviews`}{replies.lastAt ? <span className="muted">, last reply {fmtDate(replies.lastAt)}</span> : ''}</>}</dd>
+        <dt>Best channel</dt>
+        <dd>{ap.channel ? <><b>{ap.channel.label}</b> {channelLink(ap.channel)}<ul className="plain">{ap.channel.why.map((w, i) => <li key={i}>{w}</li>)}</ul>{ap.alternatives.length > 0 && <div className="muted small" style={{ marginTop: 4 }}>Otherwise: {ap.alternatives.map((c) => c.label.toLowerCase()).join(', ')}</div>}</> : unknown('No phone, email or social profile is on record')}</dd>
+        <dt>Best time</dt>
+        <dd>{ap.bestTime.text}<div className="muted small">{ap.bestTime.basis}</div></dd>
+      </dl>
+      <p className="muted small" style={{ marginTop: 8 }}>Channel and timing are rules of thumb from the trade, the opening hours and how this business shows up online. Posting activity on Instagram and Facebook cannot be read without signing in to them, so it is not tracked.</p>
+    </section>
+  );
+}
+
 function WebsiteTab({ b, busy, reanalyze }) {
   const a = b.analysis;
   if (!b.website) return <div className="notice info"><Info /><div>{b.siteCondition === 'social_only' ? `This business lists a ${Object.keys(b.social).map(platformLabel).join(' / ')} page as its website. There is no site to analyze, which is itself the opportunity.` : 'The listing has no website, so there is nothing to analyze. Check the Opportunity tab for whether that makes this a good prospect.'}</div></div>;
@@ -218,7 +258,9 @@ function WebsiteTab({ b, busy, reanalyze }) {
 function OutreachTab({ b, lead, outreach, ensureLead, refresh, senderSet }) {
   const ui = useUI();
   const kinds = Object.entries(outreach.messages);
-  const [kind, setKind] = useState(kinds[0][0]);
+  // Open on the draft for the suggested channel, when there is one.
+  const suggested = { email: 'cold_email', instagram: 'instagram_dm', facebook: 'facebook_message' }[b.approach?.channel?.id];
+  const [kind, setKind] = useState(suggested && outreach.messages[suggested] ? suggested : kinds[0][0]);
   const gen = outreach.messages[kind];
   const draft = lead?.drafts?.[kind];
   const [subject, setSubject] = useState('');
@@ -240,6 +282,7 @@ function OutreachTab({ b, lead, outreach, ensureLead, refresh, senderSet }) {
   return (
     <div className="stack loose">
       <div className="notice info"><MessageSquare /><div><b>Suggested angle.</b> {outreach.angle}</div></div>
+      {b.approach?.channel && <div className="notice"><CalendarClock /><div><b>Best approach.</b> {b.approach.channel.label}{b.approach.channel.id === 'phone' ? ` (${b.approach.channel.target})` : ''}: {b.approach.channel.why[0].charAt(0).toLowerCase() + b.approach.channel.why[0].slice(1)}. Best time: {b.approach.bestTime.text}.</div></div>}
       {!senderSet && <div className="notice warn"><CircleAlert /><div>Your name and studio are not set, so drafts show placeholders. Add them under <Link to="/settings">Settings</Link>.</div></div>}
       {outreach.findings.length > 0 && <div><div className="label" style={{ marginBottom: 4 }}>Findings these drafts draw on</div><ul className="plain">{outreach.findings.map((f, i) => <li key={i}>{f.charAt(0).toUpperCase() + f.slice(1)}</li>)}</ul></div>}
       <div>

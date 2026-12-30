@@ -63,7 +63,13 @@ export function fromSerper(p) {
     refs: { google: { placeId, cid, fid: clean(p.fid) } },
   };
 }
-const toReview = (r) => ({ rating: num(r.rating), publishedAt: clean(r.iso_date) || clean(r.isoDate) || null, when: clean(r.date), text: (clean(r.snippet) || clean(r.text) || '').slice(0, 400) });
+// `replied` is true when the owner answered the review. Both services put the answer under `response`.
+const ownerReply = (r) => (r.response && typeof r.response === 'object' ? r.response : null);
+const toReview = (r) => ({
+  rating: num(r.rating), publishedAt: clean(r.iso_date) || clean(r.isoDate) || null, when: clean(r.date), text: (clean(r.snippet) || clean(r.text) || '').slice(0, 400),
+  replied: Boolean(ownerReply(r) && (clean(ownerReply(r).snippet) || clean(ownerReply(r).text) || clean(ownerReply(r).date))),
+  repliedAt: clean(ownerReply(r)?.iso_date) || clean(ownerReply(r)?.isoDate) || null,
+});
 
 /** Search phrases for a config: one per selected subcategory plus custom phrases . */
 function phrasesOf(config) {

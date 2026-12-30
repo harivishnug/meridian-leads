@@ -43,7 +43,7 @@ export default function Settings() {
 
       {tab === 'scoring' && (
         <div className="panel"><div className="panel-body stack">
-          <p className="muted">Each lead scores 0 to 100 across six dimensions. Change how much each one counts; weights are scaled to add up to 100. Saving rescores every business you have found.</p>
+          <p className="muted">Each lead scores 0 to 100 across seven dimensions. Change how much each one counts; weights are scaled to add up to 100. Saving rescores every business you have found.</p>
           <div className="stack tight">
             {DIMENSIONS.map((d) => {
               const w = Number(s.weights[d.id]) || 0;

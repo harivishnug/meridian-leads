@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePhone, normalizeUrl, socialFromUrl, socialFromHandle, cleanEmail, nameKey, dedupeKey, haversineKm, boxAround } from '../normalize.js';
 import { scoreLead } from '../scoring.js';
+import { detectMarketing } from '../sitedata.js';
 import { stage1, stage2, requiresAnalysis, ignoredFilters } from '../filters.js';
 import { normalizeConfig, describeConfig, classify, SHORTCUTS, defaultSearchConfig } from '../../shared/constants.js';
 import { selectedSubs, TAXONOMY } from '../../shared/taxonomy.js';
@@ -70,7 +71,7 @@ test('score: a reviewed business with an outdated, non-mobile site is a high-pot
   assert.ok(s.positives.includes('146 Google reviews'));
   assert.ok(s.positives.includes('Poor mobile usability'));
   assert.match(s.headline, /High-potential lead|Exceptional opportunity/);
-  assert.equal(s.breakdown.length, 6);
+  assert.equal(s.breakdown.length, 7);
   assert.ok(Math.abs(s.breakdown.reduce((n, d) => n + d.max, 0) - 100) < 0.2);
 });
 
@@ -91,11 +92,56 @@ test('score: a good website scores lower than a weak one; chains and closures ar
   assert.ok(scoreLead(biz({ business_status: 'CLOSED_PERMANENTLY' })).score <= 10);
 });
 
+test('score: a listed address that does not load is a caution, not a redesign opportunity', () => {
+  // The shape Overture listings arrive in: no ratings, an email, and a website address whose domain has lapsed.
+  const listing = { provider: 'overture', rating: null, review_count: null, email: 'owner@example.org', social: {}, hours: null };
+  const dead = scoreLead(biz({ ...listing, site_condition: 'unreachable', analysis: { ok: false, condition: 'unreachable', error: 'The domain does not resolve (DNS lookup failed)', flags: { reachable: false } } }));
+  const weak = scoreLead(biz(listing));
+  assert.ok(dead.score < 60, `expected below Good potential, got ${dead.score}`);
+  assert.ok(weak.score - dead.score >= 10, `a working but weak site must outrank a dead address: ${weak.score} vs ${dead.score}`);
+  assert.ok(!dead.positives.some((p) => /down or broken|does not load/i.test(p)));
+  assert.ok(dead.cautions.some((c) => /does not load/.test(c)));
+  assert.doesNotMatch(dead.headline, /High-potential|Exceptional/);
+  // Social profiles next to a dead address say nothing about the website lagging behind.
+  const withSocial = scoreLead(biz({ ...listing, social: { facebook: 'https://www.facebook.com/acme' }, site_condition: 'unreachable', analysis: { ok: false, condition: 'unreachable', flags: { reachable: false } } }));
+  assert.ok(!withSocial.breakdown.find((d) => d.id === 'social').notes.some((n) => /lags behind/.test(n)));
+  assert.ok(withSocial.score < 65, `expected well below High potential, got ${withSocial.score}`);
+});
+
 test('score: sources without ratings are scored neutrally, not as zero', () => {
   const s = scoreLead(biz({ provider: 'osm', rating: null, review_count: null }));
   const rep = s.breakdown.find((d) => d.id === 'reputation');
   assert.equal(rep.points, rep.max / 2);
   assert.match(rep.notes[0], /does not provide ratings/);
+});
+
+test('score: buying signals: ad tags, recent reviews and owner replies raise the score; unknown is neutral', () => {
+  const act = (over) => scoreLead(biz(over)).breakdown.find((d) => d.id === 'activity');
+  const unknown = act({ reviews: null });
+  assert.equal(unknown.points, Math.round(unknown.max * 0.4 * 10) / 10, 'no data yet scores as neutral');
+  assert.match(unknown.notes[0], /Not known yet/);
+
+  const days = (n) => new Date(Date.now() - n * 864e5).toISOString();
+  const analysis = { ok: true, flags: {}, extracted: { marketing: { ads: ['Google Ads', 'Meta Pixel'], analytics: ['Google Analytics'], tools: [] } } };
+  const reviews = [{ rating: 5, publishedAt: days(5), replied: true }, { rating: 5, publishedAt: days(20), replied: true }, { rating: 4, publishedAt: days(60), replied: false }, { rating: 5, publishedAt: days(300), replied: false }];
+  const busy = scoreLead(biz({ analysis, reviews }));
+  const dim = busy.breakdown.find((d) => d.id === 'activity');
+  assert.equal(dim.points, dim.max, 'ads, three recent reviews and replies fill the dimension');
+  assert.ok(busy.positives.includes('Already spends on marketing (Google Ads, Meta Pixel)'));
+  assert.ok(busy.positives.includes('Customers are active now (3 reviews in the last 90 days)'));
+  assert.ok(busy.positives.includes('Owner replies to reviews'));
+
+  const quiet = scoreLead(biz({ analysis: { ok: true, flags: {}, extracted: { marketing: { ads: [], analytics: [], tools: [] } } }, reviews: [{ rating: 4, publishedAt: days(400), replied: false }] }));
+  assert.ok(quiet.cautions.includes('No recent reviews: the business may be quiet'));
+  assert.ok(quiet.breakdown.find((d) => d.id === 'activity').points < unknown.points);
+  // Reviews fetched before replies were read carry no `replied` flag: that is unknown, not "never replies".
+  assert.ok(!act({ reviews: [{ rating: 5, publishedAt: days(3) }] }).notes.some((n) => /Owner/.test(n)));
+});
+
+test('marketing tags are read from the page source', () => {
+  const found = detectMarketing(`<script async src="https://www.googletagmanager.com/gtag/js?id=G-ABC1234XYZ"></script><script>gtag('config','AW-123456789');fbq('init','1');</script><script src="https://embed.tawk.to/abc/default"></script>`);
+  assert.deepEqual(found, { ads: ['Google Ads', 'Meta Pixel'], analytics: ['Google Analytics'], tools: ['Live chat'] });
+  assert.deepEqual(detectMarketing('<p>We love Google and Facebook.</p>'), { ads: [], analytics: [], tools: [] });
 });
 
 test('score: custom weights change the result and always total 100', () => {
@@ -170,3 +216,32 @@ test('taxonomy: every subcategory has a phrase, and plans are built per provider
   assert.ok(o[0].payload.filters.includes('craft=painter'));
 });
 
+
+test('pipeline times are written DD/MM/YY HH:MM AM/PM, in Indian time and in the lead\'s own', async () => {
+  const { stamp, zoneName, bothTimes, stayed } = await import('../../shared/leadTime.js');
+  const { timeZoneOf } = await import('../geo.js');
+  const at = '2026-12-30T10:45:00.000Z';
+  assert.equal(stamp(at), '30/12/26 04:15 PM');
+  assert.equal(stamp(at, 'Europe/London'), '30/12/26 10:45 AM');
+  assert.equal(stamp('2026-12-30T19:00:00.000Z'), '31/12/26 12:30 AM', 'the date follows the zone, and midnight is 12 AM');
+  assert.equal(stamp('2026-12-30T06:35:00.000Z'), '30/12/26 12:05 PM', 'noon is 12 PM');
+  assert.equal(stamp(at, 'Not/AZone'), null);
+  assert.equal(stamp('never'), null);
+  assert.equal(zoneName(at, 'Asia/Kolkata'), 'IST');
+  assert.equal(zoneName(at, 'Europe/London'), 'GMT');
+  assert.equal(zoneName('2026-07-01T10:00:00Z', 'Europe/London'), 'BST', 'summer time has its own name');
+  assert.equal(zoneName(at, 'America/New_York'), 'EST');
+  assert.deepEqual(bothTimes(at, 'America/Chicago'), { ist: '30/12/26 04:15 PM', local: '30/12/26 04:45 AM', zone: 'CST' });
+  assert.deepEqual(bothTimes(at, 'Asia/Kolkata'), { ist: '30/12/26 04:15 PM', local: null, zone: null }, 'a lead in India shows one time');
+  assert.deepEqual(bothTimes(at, 'Asia/Colombo'), { ist: '30/12/26 04:15 PM', local: null, zone: null }, 'and so does one whose clock reads the same');
+  assert.deepEqual(bothTimes(at, null), { ist: '30/12/26 04:15 PM', local: null, zone: null });
+  assert.equal(stayed('2026-12-30T10:00:00Z', '2026-12-30T10:00:20Z'), 'under a minute');
+  assert.equal(stayed('2026-12-30T10:00:00Z', '2026-12-30T10:45:00Z'), '45 min');
+  assert.equal(stayed('2026-12-28T10:00:00Z', '2026-12-30T11:00:00Z'), '2 days');
+
+  assert.equal(timeZoneOf({ lat: 53.8, lng: -1.55, country_code: 'GB' }), 'Europe/London');
+  assert.equal(timeZoneOf({ lat: 31.76, lng: -106.48, country_code: 'US' }), 'America/Denver', 'coordinates decide inside a country with several zones');
+  assert.equal(timeZoneOf({ lat: null, lng: null, country_code: 'IN' }), 'Asia/Kolkata', 'a one-clock country is enough without coordinates');
+  assert.equal(timeZoneOf({ lat: null, lng: null, country_code: 'US' }), null, 'a country with several clocks is not guessed');
+  assert.equal(timeZoneOf({}), null);
+});

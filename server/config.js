@@ -38,9 +38,15 @@ export const FIREBASE = {
   authDomain: process.env.FIREBASE_AUTH_DOMAIN || null,
   appId: process.env.FIREBASE_APP_ID || null,
 };
-// 'firestore' (default) or 'memory'. Memory keeps everything in RAM and loses it on restart: tests and quick trials only.
+// 'firestore' (default), 'hybrid' or 'memory'.
+//   hybrid: search data (searches, results, found businesses, usage, caches) lives in DATA_DIR/local-store.db on this
+//           machine; accounts, settings, the pipeline and shared searches stay in Firestore. See server/localstore.js.
+//   memory: everything in RAM, lost on restart: tests and quick trials only.
 // Tests always use memory, whatever the environment says, so they can never write to a real database.
 export const STORE = IS_TEST ? 'memory' : process.env.STORE || 'firestore';
+// How long a collection read from the database is served from memory before it is read again. The server is the
+// only writer of its own data, so this is a safety net, and every refresh re-reads whole collections: keep it long.
+export const CACHE_TTL_MINUTES = Math.max(1, Number(process.env.CACHE_TTL_MINUTES) || 360);
 // API_PORT wins so that dev tools which inject PORT for the web server do not move the API.
 export const PORT = Number(process.env.API_PORT || process.env.PORT || 8787);
 export const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || 'data');

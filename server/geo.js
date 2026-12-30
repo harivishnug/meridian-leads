@@ -1,4 +1,5 @@
 import { Country, State, City } from 'country-state-city';
+import tzLookup from '@photostructure/tz-lookup';
 import { C, now, parse, hashId } from './store.js';
 import { USER_AGENT } from './config.js';
 import { fetchRetry, Throttle, ProviderError } from './http.js';
@@ -6,6 +7,19 @@ import { fetchRetry, Throttle, ProviderError } from './http.js';
 const countriesCache = Country.getAllCountries().map((c) => ({ code: c.isoCode, name: c.name, flag: c.flag, currency: c.currency })).sort((a, b) => a.name.localeCompare(b.name));
 export const countries = () => countriesCache;
 export const countryName = (code) => Country.getCountryByCode(code)?.name || code;
+
+/**
+ * The IANA time zone a business is in ("Europe/London"). Its coordinates decide; without them the country does,
+ * but only when the whole country keeps one clock. Null when it cannot be told (a US firm with no coordinates).
+ */
+export function timeZoneOf(b) {
+  const lat = b?.lat == null ? NaN : Number(b.lat), lng = b?.lng == null ? NaN : Number(b.lng);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && (lat || lng)) {
+    try { return tzLookup(lat, lng); } catch { /* coordinates off the map: fall back to the country */ }
+  }
+  const zones = (b?.country_code && Country.getCountryByCode(String(b.country_code).toUpperCase())?.timezones) || [];
+  return zones.length && new Set(zones.map((z) => z.gmtOffset)).size === 1 ? zones[0].zoneName : null;
+}
 
 export function states(countryCode) {
   return State.getStatesOfCountry(countryCode).map((s) => ({ code: s.isoCode, name: s.name, lat: Number(s.latitude) || null, lng: Number(s.longitude) || null })).sort((a, b) => a.name.localeCompare(b.name));

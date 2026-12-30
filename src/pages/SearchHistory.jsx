@@ -74,7 +74,7 @@ export default function SearchHistory() {
           <tbody>{searches.map((s) => (
             <tr key={s.id} className={picked.includes(s.id) ? 'sel' : ''}>
               <td><input type="checkbox" aria-label={`Select ${s.name}`} checked={picked.includes(s.id)} onChange={() => pick(s.id)} /></td>
-              <td><div className="row"><Link to={`/searches/${s.id}`} className="strong">{s.name}</Link><SharedBy search={s} /></div><div className="cell-sub">{s.providerName}{s.error ? <span style={{ color: 'var(--warn)' }}>: {s.error.slice(0, 80)}</span> : ''}</div></td>
+              <td><div className="row"><Link to={`/searches/${s.id}`} className="strong">{s.name}</Link><SharedBy search={s} />{s.schedule?.searchId === s.id && <span className="chip" style={{ height: 20 }} title={`Next run ${new Date(s.schedule.nextAt).toLocaleDateString('en-GB')}`}>Repeats {s.schedule.every}</span>}</div><div className="cell-sub">{s.providerName}{s.error ? <span style={{ color: 'var(--warn)' }}>: {s.error.slice(0, 80)}</span> : ''}</div></td>
               <td><SearchStatus status={s.status} /></td>
               <td className="num">{fmtNum(s.stats.discovered)}</td><td className="num">{fmtNum(s.stats.newlyFound || 0)}</td><td className="num">{fmtNum(s.stats.qualified || 0)}</td><td className="num">{fmtNum(s.stats.highPotential || 0)}</td>
               <td className="nowrap">{fmtDateTime(s.startedAt || s.createdAt)}</td>
@@ -109,7 +109,7 @@ function CompareModal({ c, onClose }) {
   const col = (s) => (
     <div className="panel"><div className="panel-body stack tight">
       <Link to={`/searches/${s.id}`} className="strong" onClick={onClose}>{s.name}</Link><span className="muted small">{fmtDateTime(s.createdAt)}</span>
-      <dl className="kv"><dt>Discovered</dt><dd>{fmtNum(s.stats.discovered)}</dd><dt>Qualified</dt><dd>{fmtNum(s.stats.qualified || 0)}</dd><dt>High potential</dt><dd>{fmtNum(s.stats.highPotential || 0)}</dd><dt>Without a website</dt><dd>{fmtNum(s.stats.noWebsite || 0)}</dd><dt>Outdated or broken site</dt><dd>{fmtNum(s.stats.outdated || 0)}</dd></dl>
+      <dl className="kv"><dt>Discovered</dt><dd>{fmtNum(s.stats.discovered)}</dd><dt>Qualified</dt><dd>{fmtNum(s.stats.qualified || 0)}</dd><dt>High potential</dt><dd>{fmtNum(s.stats.highPotential || 0)}</dd><dt>Without a website</dt><dd>{fmtNum(s.stats.noWebsite || 0)}</dd><dt>Outdated website</dt><dd>{fmtNum(s.stats.outdated || 0)}</dd></dl>
       <div className="small muted">{s.conditions.filter((x) => !x.ignored).map((x) => x.text).join('; ')}</div>
     </div></div>
   );

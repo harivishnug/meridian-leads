@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronRight, Circle, ListChecks, SearchCheck, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Circle, ListChecks, ListFilter, Search, SearchCheck, X } from 'lucide-react';
 import { api } from '../api.js';
 import { LeadDrawer } from '../components/LeadDetail.jsx';
-import { ClassBadge, ConditionBadge, Empty, ErrorNote, Graticule, Loading, SearchStatus, fmtMoney, fmtNum, timeAgo, useLoad } from '../ui.jsx';
+import { ChangeList } from '../components/Changes.jsx';
+import { ClassBadge, ConditionBadge, Empty, ErrorNote, Graticule, Loading, Pop, SearchStatus, Spinner, fmtMoney, fmtNum, timeAgo, useLoad } from '../ui.jsx';
 
 // "Getting set up" can be dismissed. While dismissed we count dashboard loads and time spent here;
 // after REMIND_LOADS loads or REMIND_MS on the page it comes back as a small nudge that expands on click.
@@ -11,7 +12,7 @@ const GUIDE_KEY = 'meridian.setupGuide';
 const REMIND_LOADS = 10;
 const REMIND_MS = 10 * 60 * 1000;
 // Pipeline stages run light to dark as a lead gets closer to won; the dead ends are muted.
-const STAGE_COLOR = { new: '#cfe0d6', qualified: '#a9cfc0', contacted: '#7fb4a1', replied: '#4f9a84', interested: '#2f8470', meeting: '#0b6b52', proposal: '#08503d', won: '#06382b', lost: '#d9b0a3', not_interested: '#c6cdc9' };
+const STAGE_COLOR = { new: '#cfe0d6', contacted: '#7fb4a1', replied: '#4f9a84', interested: '#2f8470', meeting: '#0b6b52', proposal: '#08503d', won: '#06382b', lost: '#d9b0a3', not_interested: '#c6cdc9' };
 const FRESH = { dismissed: false, loads: 0, ms: 0 };
 const readGuide = () => { try { return { ...FRESH, ...JSON.parse(localStorage.getItem(GUIDE_KEY)) }; } catch { return { ...FRESH }; } };
 const writeGuide = (g) => { try { localStorage.setItem(GUIDE_KEY, JSON.stringify(g)); } catch { /* storage unavailable */ } return g; };
@@ -51,9 +52,63 @@ function useSetupGuide() {
   };
 }
 
+// "Contact these first" can be narrowed to one or more searches. The choice is remembered on this device.
+const PICK_KEY = 'meridian.dashSearches';
+const readPick = () => { try { const v = JSON.parse(localStorage.getItem(PICK_KEY)); return Array.isArray(v) ? v.map(String) : []; } catch { return []; } };
+const writePick = (ids) => { try { localStorage.setItem(PICK_KEY, JSON.stringify(ids)); } catch { /* storage unavailable */ } };
+
+/** Small menu in the panel head: all searches, or tick one or more. */
+function SearchFilter({ options, picked, onChange }) {
+  const [q, setQ] = useState('');
+  const shown = q ? options.filter((o) => o.name.toLowerCase().includes(q.toLowerCase())) : options;
+  const label = !picked.length ? 'All searches' : picked.length === 1 ? options.find((o) => o.id === picked[0])?.name || '1 search' : `${picked.length} searches`;
+  const toggle = (id) => onChange(picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id]);
+  return (
+    <Pop right wide className="dash-filter" trigger={({ open, toggle: flip }) => (
+      <button type="button" className={`btn sm ${picked.length ? 'on' : ''}`} onClick={flip} aria-haspopup="listbox" aria-expanded={open} title="Choose which searches these prospects come from">
+        <ListFilter size={14} /><span className="truncate">{label}</span><ChevronDown size={14} />
+      </button>
+    )}>
+      {(close) => (
+        <>
+          <button type="button" className="pop-item" role="option" aria-selected={!picked.length} onClick={() => { onChange([]); close(); }}>
+            <span className="tick">{!picked.length && <Check />}</span><span className="grow">All searches</span>
+          </button>
+          <div className="pop-sep" />
+          {options.length > 7 && (
+            <div className="input-icon" style={{ marginBottom: 6 }}>
+              <Search /><input className="input sm" placeholder="Find a search" value={q} onChange={(e) => setQ(e.target.value)} />
+            </div>
+          )}
+          <div className="pop-list" role="listbox" aria-multiselectable="true">
+            {!shown.length && <div className="pop-empty">No search by that name</div>}
+            {shown.map((o) => (
+              <button type="button" key={o.id} className="pop-item" role="option" aria-selected={picked.includes(o.id)} onClick={() => toggle(o.id)}>
+                <span className="tick">{picked.includes(o.id) && <Check />}</span>
+                <span className="grow truncate">{o.name}</span>
+                <span className="muted small nowrap">{timeAgo(o.createdAt)}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </Pop>
+  );
+}
+
 export default function Dashboard() {
   const { data, error, loading, reload } = useLoad(() => api.get('/dashboard'), []);
   const [openId, setOpenId] = useState(null);
+  const [pick, setPick] = useState(readPick);
+  // Searches that were deleted since the choice was saved drop out of it.
+  const options = data?.searchOptions || [];
+  const picked = pick.filter((id) => options.some((o) => o.id === id));
+  const pickKey = picked.join(',');
+  const narrowed = useLoad(
+    () => (pickKey ? api.get(`/businesses?saved=no&minScore=60&sort=score&dir=desc&pageSize=8&searchIds=${encodeURIComponent(pickKey)}`) : Promise.resolve(null)),
+    [pickKey],
+  );
+  const choose = (ids) => { setPick(ids); writePick(ids); };
   const guide = useSetupGuide();
   if (error) return <div className="page"><ErrorNote error={error} retry={reload} /></div>;
   if (loading && !data) return <div className="page"><Loading /></div>;
@@ -76,6 +131,7 @@ export default function Dashboard() {
   const sub = t.businesses > 0
     ? `Scored from ${fmtNum(t.websitesAnalyzed)} analyzed ${plural(t.websitesAnalyzed, 'website', 'websites')} across ${fmtNum(t.searches)} ${plural(t.searches, 'search', 'searches')}. A score of 75 or more means the site has problems worth fixing.`
     : 'Pick a country, an area and an industry. Every business found gets its website checked and scored.';
+  const prospects = pickKey ? narrowed.data?.rows : data.topProspects;
   const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric' });
   const mon = (iso) => new Date(iso).toLocaleDateString('en-GB', { month: 'short' });
 
@@ -126,10 +182,15 @@ export default function Dashboard() {
 
         <div className="dash-cols">
           <div className="panel">
-            <div className="panel-head"><h2>Contact these first</h2><Link to="/searches" className="small">All searches</Link></div>
-            {data.topProspects.length ? (
-              <ol className="prospects">
-                {data.topProspects.map((b, i) => (
+            <div className="panel-head">
+              <h2>Contact these first</h2>
+              {options.length > 0 && <SearchFilter options={options} picked={picked} onChange={choose} />}
+            </div>
+            {narrowed.error ? <ErrorNote error={narrowed.error} retry={narrowed.reload} />
+            : !prospects ? <div className="empty"><Spinner label="Loading prospects…" /></div>
+            : prospects.length ? (
+              <ol className={`prospects ${narrowed.loading ? 'dim' : ''}`}>
+                {prospects.map((b, i) => (
                   <li key={b.id}>
                     <button onClick={() => setOpenId(b.id)}>
                       <span className={`ring c-${b.scoreClass}`} style={{ '--p': b.score, '--d': `${i * 70}ms` }} title={`Lead score ${b.score} of 100`}><b>{b.score}</b></span>
@@ -141,10 +202,17 @@ export default function Dashboard() {
                   </li>
                 ))}
               </ol>
-            ) : <Empty title={t.businesses ? 'No unsaved prospects scoring 60 or more' : 'No prospects yet'} action={<Link className="btn" to="/search/new">Start a search</Link>}>{t.businesses ? 'Run another search, or loosen the filters.' : 'Run a search to see your strongest prospects here.'}</Empty>}
+            ) : pickKey ? <Empty title="No unsaved prospects scoring 60 or more here" action={<button className="btn" onClick={() => choose([])}>Show all searches</button>}>{picked.length === 1 ? 'This search has none left to contact.' : 'These searches have none left to contact.'}</Empty>
+            : <Empty title={t.businesses ? 'No unsaved prospects scoring 60 or more' : 'No prospects yet'} action={<Link className="btn" to="/search/new">Start a search</Link>}>{t.businesses ? 'Run another search, or loosen the filters.' : 'Run a search to see your strongest prospects here.'}</Empty>}
           </div>
 
           <div className="stack loose">
+            <div className="panel">
+              <div className="panel-head"><h2>What changed</h2><Link to="/searches" className="small">Set a search to repeat</Link></div>
+              {data.changes?.length ? <ChangeList events={data.changes.slice(0, 6)} onOpen={setOpenId} />
+                : <div className="panel-body muted">Nothing yet. When a search runs again, websites that went down, review jumps and new businesses are listed here.</div>}
+            </div>
+
             <div className="panel">
               <div className="panel-head"><h2>Follow-ups due</h2><Link to="/leads?followUp=due" className="small">Open in saved leads</Link></div>
               {data.followUps.length ? (
@@ -193,7 +261,7 @@ export default function Dashboard() {
           ) : <Empty title="No searches yet" action={<Link className="btn primary" to="/search/new">Build your first search</Link>}>Choose where to look and what kind of business you want, set your filters, and run it.</Empty>}
         </div>
       </div>
-      <LeadDrawer businessId={openId} onClose={() => setOpenId(null)} onChanged={() => reload(true)} />
+      <LeadDrawer businessId={openId} onClose={() => setOpenId(null)} onChanged={() => { reload(true); narrowed.reload(true); }} />
     </div>
   );
 }

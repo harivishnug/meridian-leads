@@ -74,6 +74,7 @@ export default function NewSearch() {
   const ratingsSource = baseCaps.ratings ? null : app.providers.find((x) => x.can?.ratings && x.ready && x.id !== provider?.id) || null;
   const lookupSource = ['tavily', 'serper', 'serpapi'].map((id) => app.providers.find((x) => x.id === id)).find((x) => x?.ready && x.can?.webLookup) || null;
   const handlesSource = app.providers.find((x) => x.id === 'fsq_open' && x.enabled) || null;
+  const reviewSource = app.providers.find((x) => x.can?.reviews && x.ready) || null;
   const ratingsLate = Boolean(ratingsSource) && config.enrich.ratings !== 'off';
   const caps = { ...baseCaps, ratings: baseCaps.ratings ? true : ratingsLate ? 'late' : false };
   const noRatings = caps.ratings === false;
@@ -435,6 +436,14 @@ export default function NewSearch() {
                 </div>
               ) : <span className="muted">Not set up. <Link to="/sources">Add a free Tavily key</Link> (1,000 lookups a month, no card).</span>}
             </Row>
+            <Row label="Review activity" note="Recent reviews and owner replies">
+              {reviewSource ? (
+                <div className="row wrap">
+                  <Switch checked={config.enrich.reviews === 'on'} onChange={(v) => update((c) => { c.enrich.reviews = v ? 'on' : 'off'; })}>Check through {reviewSource.name}</Switch>
+                  {config.enrich.reviews === 'on' && <><span className="muted small">for the</span><NumInput style={{ maxWidth: 90 }} min={1} max={200} value={config.enrich.reviewsMax} onChange={(v) => update((c) => { c.enrich.reviewsMax = v || 15; })} /><span className="muted small">best-scoring leads (1 to 2 requests each). Feeds the buying-signals score.</span></>}
+                </div>
+              ) : <span className="muted">Not set up. <Link to="/sources">Add a free SerpApi or Serper key</Link> (no card needed).</span>}
+            </Row>
             <Row label="Open-data handles" note="Foursquare open places, free">
               <Switch checked={Boolean(handlesSource) && config.enrich.handles} disabled={!handlesSource} onChange={(v) => update((c) => { c.enrich.handles = v; })}>
                 {handlesSource ? 'Match found businesses for Instagram, X and Facebook handles' : <span className="muted">Switched off under Data sources</span>}
@@ -490,8 +499,8 @@ export default function NewSearch() {
                   <dt>Website analysis</dt><dd>{{ required: 'Required by filters', on: 'On', off: 'Off' }[p.analysis]}{p.pagespeed ? ' + PageSpeed' : ''}</dd>
                   {(p.extras || []).map((x) => (
                     <div key={x.kind} style={{ display: 'contents' }}>
-                      <dt>{{ ratings: 'Google ratings', social: 'Instagram lookup', handles: 'Open-data handles' }[x.kind]}</dt>
-                      <dd>{x.kind === 'handles' ? 'Foursquare, free' : `${x.kind === 'social' ? 'up to ' : 'about '}${fmtNum(x.requests)} ${x.name.replace('Google Maps via ', '')} requests${x.budgetLeft != null ? ` (${fmtNum(x.budgetLeft)} left)` : ''}`}</dd>
+                      <dt>{{ ratings: 'Google ratings', social: 'Instagram lookup', reviews: 'Review activity', handles: 'Open-data handles' }[x.kind]}</dt>
+                      <dd>{x.kind === 'handles' ? 'Foursquare, free' : `${x.kind === 'social' || x.kind === 'reviews' ? 'up to ' : 'about '}${fmtNum(x.requests)} ${x.name.replace('Google Maps via ', '')} requests${x.budgetLeft != null ? ` (${fmtNum(x.budgetLeft)} left)` : ''}`}</dd>
                     </div>
                   ))}
                   {p.freeAllowance && <><dt>Free allowance</dt><dd>{fmtNum(p.usedThisMonth)} of {fmtNum(p.freeAllowance)} used this month</dd></>}

@@ -5,7 +5,7 @@ import * as cheerio from 'cheerio';
 import { AUDIT_USER_AGENT, AUDIT_USER_AGENT_PLAIN } from './config.js';
 import { assertPublicUrl, pool, ProviderError } from './http.js';
 import { normalizeUrl, socialFromUrl, cleanEmail } from './normalize.js';
-import { readStructuredData, reviewLinkFrom, REVIEW_SITE_LABELS } from './sitedata.js';
+import { detectMarketing, readStructuredData, reviewLinkFrom, REVIEW_SITE_LABELS } from './sitedata.js';
 
 const MAX_BYTES = 1_500_000;
 const HEADERS = { 'User-Agent': AUDIT_USER_AGENT, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Language': 'en,*;q=0.5' };
@@ -385,6 +385,14 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
     ].filter(Boolean).join('; '));
   }
 
+  // ---- marketing and tracking tags (measured) ----
+  const marketing = detectMarketing(html);
+  const tagNames = [...marketing.ads, ...marketing.analytics, ...marketing.tools];
+  add('marketing', 'Marketing and tracking tags', tagNames.length ? 'good' : 'unknown', 'measured', tagNames.length
+    ? `${marketing.ads.length ? `Advertising: ${marketing.ads.join(', ')}. ` : ''}${marketing.analytics.length ? `Analytics: ${marketing.analytics.join(', ')}. ` : ''}${marketing.tools.length ? `Lead tools: ${marketing.tools.join(', ')}. ` : ''}${marketing.ads.length ? 'The business is paying to bring visitors to this site.' : 'No advertising tag is in the page source.'}`
+    : 'None in the homepage source. Tags loaded through a tag manager cannot be seen this way.');
+  const whatsapp = links.map((l) => l.href).find((h) => /^whatsapp:|^https?:\/\/(wa\.me|api\.whatsapp\.com|chat\.whatsapp\.com)\//i.test(h)) || null;
+
   // ---- SEO basics (measured) ----
   const seoIssues = [];
   if (!title) seoIssues.push('no page title'); else if (title.length < 15) seoIssues.push(`short title (“${title}”)`);
@@ -457,7 +465,7 @@ export async function analyzeWebsite(rawUrl, { checkBrokenLinks = true, respectR
       ssl: https ? 'Enabled' : 'Missing',
       performance: { fast: 'Fast', average: 'Average', slow: 'Needs improvement' }[performanceBand],
     },
-    extracted: { title: title.slice(0, 200), description: description.slice(0, 300), platform, emails: emailList, social, reviewLinks, rating: published, hasContactForm: Boolean(form), hasPhone, copyrightYear, copyrightSince, internalPages: internal.size },
+    extracted: { title: title.slice(0, 200), description: description.slice(0, 300), platform, emails: emailList, social, reviewLinks, rating: published, hasContactForm: Boolean(form), hasPhone, copyrightYear, copyrightSince, internalPages: internal.size, marketing, whatsapp },
     weaknesses, recommendations,
   };
 }

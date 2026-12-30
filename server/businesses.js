@@ -1,7 +1,10 @@
 import { C, now, parse, newId, batch, businessId as bizId } from './store.js';
-import { DEFAULT_SETTINGS } from '../shared/constants.js';
+import { DEFAULT_SETTINGS, leadStatus, isContacted, sortLevels } from '../shared/constants.js';
 import { normalizePhone, normalizeUrl, cleanEmail, nameKey, dedupeKey } from './normalize.js';
 import { scoreLead } from './scoring.js';
+import { getProvider } from './providers/index.js';
+import { activitySignals } from './signals.js';
+import { approachFor } from './approach.js';
 
 // ---------- settings ----------
 export async function getSettings(userId) {
@@ -44,8 +47,8 @@ const lite = (row) => {
 const BLANK = {
   provider: null, provider_id: null, dedupe_key: null, name: null, name_key: null, category: null, industry_id: null, industry_label: null, types: null,
   address: null, city: null, region: null, postal_code: null, country_code: null, found_near: null, lat: null, lng: null,
-  phone: null, phone_e164: null, email: null, email_source: null, website: null, website_domain: null, maps_url: null,
-  rating: null, review_count: null, rating_source: null, reviews: null, latest_review_at: null, business_status: null, open_now: null, hours: null,
+  phone: null, phone_e164: null, email: null, email_source: null, website: null, website_domain: null, website_source: null, maps_url: null,
+  rating: null, review_count: null, rating_source: null, reviews: null, latest_review_at: null, reviews_checked_at: null, business_status: null, open_now: null, hours: null,
   // social_extra: profiles found by enrichment (open data, web search). social_via: where each profile came from.
   social_extra: '{}', social_via: '{}', social_lookup_at: null, review_links: null, refs: null,
   is_chain: null, brand: null, chain_evidence: null, location_count: null, established: null, start_date: null,
@@ -60,6 +63,21 @@ const TRACKED = ['name', 'phone', 'website', 'address', 'category', 'rating', 'r
 function completeness(v, caps) {
   const fields = [v.name, v.address, v.phone, v.website, v.category, v.hours, ...(caps.ratings ? [v.rating] : [])];
   return Math.round((fields.filter(Boolean).length / fields.length) * 100);
+}
+
+// A Google Maps listing is kept up to date by the business itself; open map data (OpenStreetMap, Overture) can lag by years.
+const fromGoogle = (providerId) => Boolean(getProvider(providerId)?.can?.ratings);
+const RESET_ANALYSIS = { has_website: 1, site_condition: 'pending', analysis_status: 'none', analysis: null, analyzed_at: null };
+
+/**
+ * The fields to set when a Google listing names a different website than the one on record and that one came
+ * from open map data: Google's replaces it. Returns null when there is nothing to replace.
+ */
+export function newerWebsite(existing, rawWebsite, providerId) {
+  if (!existing.website || !fromGoogle(providerId) || fromGoogle(existing.website_source || existing.provider)) return null;
+  const site = normalizeUrl(rawWebsite);
+  if (!site || site.social || site.key === normalizeUrl(existing.website)?.key) return null;
+  return { website: site.url, website_domain: site.domain, website_source: providerId, ...RESET_ANALYSIS };
 }
 
 /**
@@ -110,7 +128,7 @@ export async function upsertListing(userId, listing, meta) {
       industry_id: meta.industryId || null, industry_label: meta.industryLabel || null, found_near: meta.areaLabel || null,
       email: listingEmail, email_source: listingEmail ? 'listing' : null,
       social: v.source_social, social_count: Object.keys(social).length, social_via: JSON.stringify(via),
-      refs: listing.refs ? JSON.stringify(listing.refs) : null,
+      refs: listing.refs ? JSON.stringify(listing.refs) : null, website_source: hasWebsite ? meta.provider : null,
       has_website: hasWebsite ? 1 : 0, site_condition: hasWebsite ? 'pending' : site?.social ? 'social_only' : 'none',
       first_seen_at: t, last_seen_at: t, source_fetched_at: t,
     };
@@ -122,16 +140,23 @@ export async function upsertListing(userId, listing, meta) {
 
   // Refresh an existing record: keep known values when the new listing omits them, log what changed.
   // Only a re-fetch of the very same listing may overwrite values and count as a change.
-  // A different listing of the same business (another source, or a duplicate entry) only fills gaps.
+  // A different listing of the same business (another source, or a duplicate entry) only fills gaps,
+  // except that a Google listing's website replaces one taken from open map data.
   const sameSource = existing.provider === meta.provider && existing.provider_id === listing.providerId;
   const changes = [];
   const next = {};
+  // Once Google has supplied the website, a re-read of the open-data listing must not put the old one back.
+  const keepSite = existing.website && fromGoogle(existing.website_source) && !fromGoogle(meta.provider);
   for (const [col, val] of Object.entries(v)) {
     if (['name_key', 'completeness', 'source_social'].includes(col)) continue;
     if (val == null) continue;
     // A rating the business published on its own website gives way to one from a ratings source.
-    const selfPublished = existing.rating_source === 'website' && ['rating', 'review_count', 'rating_source'].includes(col);
-    if (!sameSource && existing[col] != null && !selfPublished) continue;
+    const isRating = ['rating', 'review_count', 'rating_source'].includes(col);
+    const selfPublished = existing.rating_source === 'website' && isRating;
+    // A newer Google figure also replaces an older Google figure, whichever listing the record started from.
+    const newerFigure = isRating && fromGoogle(meta.provider) && fromGoogle(existing.rating_source);
+    if (!sameSource && existing[col] != null && !selfPublished && !newerFigure) continue;
+    if (keepSite && (col === 'website' || col === 'website_domain')) continue;
     if (String(existing[col] ?? '') !== String(val)) {
       next[col] = val;
       if (TRACKED.includes(col) && existing[col] != null) changes.push([col, String(existing[col]), String(val)]);
@@ -142,7 +167,9 @@ export async function upsertListing(userId, listing, meta) {
   next.social = JSON.stringify(mergedSocial); next.social_count = Object.keys(mergedSocial).length;
   next.social_via = JSON.stringify({ ...parse(existing.social_via, {}), ...via });
   if (listing.refs) next.refs = JSON.stringify({ ...parse(existing.refs, {}), ...listing.refs });
-  if ('website' in next) { next.has_website = 1; next.site_condition = 'pending'; next.analysis_status = 'none'; next.analysis = null; next.analyzed_at = null; }
+  const newer = sameSource ? null : newerWebsite(existing, listing.website, meta.provider);
+  if (newer) { changes.push(['website', existing.website, newer.website]); Object.assign(next, newer); }
+  else if ('website' in next) Object.assign(next, RESET_ANALYSIS, { website_source: meta.provider });
   if (!existing.email && listingEmail) { next.email = listingEmail; next.email_source = 'listing'; }
   if (!existing.industry_id && meta.industryId) { next.industry_id = meta.industryId; next.industry_label = meta.industryLabel; }
   if (sameSource) { next.name_key = key; next.completeness = v.completeness; }
@@ -150,7 +177,7 @@ export async function upsertListing(userId, listing, meta) {
   await biz.update(existing.id, next);
   const log = C.changes(userId, existing.id);
   for (const [field, oldV, newV] of changes) await log.set(newId(), { field, old_value: oldV, new_value: newV, detected_at: t });
-  return { id: existing.id, isNew: false, changed: changes.map((c) => c[0]) };
+  return { id: existing.id, isNew: false, changed: changes.map((c) => c[0]), changes, siteChanged: 'website' in next };
 }
 
 export async function hasReviewGrowth(userId, businessId) {
@@ -261,7 +288,9 @@ function predicate(p) {
   return ({ b, l, r }) => {
     if (q && ![b.name, b.city, b.category, b.website_domain, b.address, b.phone, b.email].some((x) => x != null && String(x).toLowerCase().includes(q))) return false;
     if (classes.length && !classes.includes(b.score_class)) return false;
-    if (conditions.length && !conditions.includes(b.site_condition)) return false;
+    // `no_website` is not a stored condition: it stands for any business without a site of its own, so it can be
+    // combined with real conditions ("no website, or an outdated one").
+    if (conditions.length && !(conditions.includes(b.site_condition) || (conditions.includes('no_website') && !b.has_website))) return false;
     if (industries.length && !industries.includes(b.industry_id)) return false;
     if (statuses.length && !statuses.includes(l?.status)) return false;
     if (ids.length && !ids.includes(b.id)) return false;
@@ -276,6 +305,8 @@ function predicate(p) {
     if (p.social === 'none' && b.social_count !== 0) return false;
     if (p.saved === 'yes' && !l) return false;
     if (p.saved === 'no' && l) return false;
+    if (p.contacted === 'no' && isContacted(l)) return false;
+    if (p.contacted === 'yes' && !isContacted(l)) return false;
     if (minScore != null && !(b.score != null && b.score >= minScore)) return false;
     if (maxScore != null && !(b.score != null && b.score <= maxScore)) return false;
     if (minRating != null && !(b.rating != null && b.rating >= minRating)) return false;
@@ -300,11 +331,36 @@ function compareKeys(a, b, dir) {
   return dir === 'asc' ? c : -c;
 }
 
+/**
+ * Where each row stands when several measures are blended: its place in each column, from 0 (first) to 1 (last),
+ * averaged. Places rather than values, so 4,000 reviews against 600 counts no more than first against second;
+ * rows with the same value share a place, and a row with no value in a column takes the last place in it.
+ */
+function blendPlaces(rows, cols) {
+  const place = new Map(rows.map((r) => [r, 0]));
+  const span = Math.max(1, rows.length - 1);
+  for (const c of cols) {
+    const order = [...rows].sort((x, y) => compareKeys(c.key(x), c.key(y), c.dir));
+    for (let i = 0; i < order.length;) {
+      let j = i;
+      while (j + 1 < order.length && compareKeys(c.key(order[i]), c.key(order[j + 1]), c.dir) === 0) j++;
+      const at = c.key(order[i]) == null ? 1 : (i + j) / 2 / span;
+      for (let k = i; k <= j; k++) place.set(order[k], place.get(order[k]) + at / cols.length);
+      i = j + 1;
+    }
+  }
+  return place;
+}
+
 /** Paged, sorted, filtered business rows for the results table, saved leads and exports. */
 export async function queryBusinesses(userId, p = {}, { full = false } = {}) {
   const [all, leads] = await Promise.all([C.businesses(userId).all(), C.leads(userId).all()]);
-  const leadBy = new Map(leads.map((l) => [l.id, l]));
+  const leadBy = new Map(leads.map((l) => [l.id, { ...l, status: leadStatus(l.status) }]));
   const resultBy = p.searchId ? new Map((await C.results(userId, String(p.searchId)).all()).map((r) => [r.id, r])) : null;
+  // `searchIds` narrows to businesses found by ANY of several searches. Unlike `searchId` it carries no per-search
+  // result row, so the qualified / new filters do not apply to it.
+  const anyOf = list(p.searchIds).slice(0, 50);
+  const foundIn = anyOf.length ? new Set((await Promise.all(anyOf.map((id) => C.results(userId, String(id)).all()))).flat().map((r) => r.id)) : null;
   const keep = predicate(p);
 
   let rows = [];
@@ -312,13 +368,25 @@ export async function queryBusinesses(userId, p = {}, { full = false } = {}) {
     const l = leadBy.get(b.id) || null;
     const r = resultBy ? resultBy.get(b.id) : null;
     if (resultBy && !r) continue;                         // a search view only shows what that search found
+    if (foundIn && !foundIn.has(b.id)) continue;
     if (p.scope === 'saved' && !l) continue;              // saved leads only
     if (keep({ b, l, r })) rows.push({ b, l, r });
   }
 
-  const key = SORTS[p.sort] || (p.scope === 'saved' ? SORTS.updated : SORTS.score);
-  const dir = p.dir === 'asc' ? 'asc' : 'desc';
-  rows.sort((x, y) => compareKeys(key(x), key(y), dir) || compareKeys(x.b.first_seen_at, y.b.first_seen_at, 'asc') || compareKeys(x.b.id, y.b.id, 'asc'));
+  // `sort` and `dir` may name up to three columns ("location,score" with "asc,desc"): the first decides the order and
+  // each next one orders the rows the columns before it leave tied. Measures picked together ("reviews,score") are
+  // blended into one ranking instead (see MEASURE_SORTS).
+  const dirs = list(p.dir);
+  const by = new Map(list(p.sort).slice(0, 3).map((name, i) => [name, { key: SORTS[name], dir: dirs[i] === 'asc' ? 'asc' : 'desc' }]).filter(([, s]) => s.key));
+  if (!by.size) by.set('', { key: p.scope === 'saved' ? SORTS.updated : SORTS.score, dir: dirs[0] === 'asc' ? 'asc' : 'desc' });
+  const levels = sortLevels([...by.keys()]).map((lv) => ({ cols: lv.names.map((n) => by.get(n)), place: lv.names.length > 1 ? blendPlaces(rows, lv.names.map((n) => by.get(n))) : null }));
+  rows.sort((x, y) => {
+    for (const lv of levels) {
+      if (lv.place) { const c = lv.place.get(x) - lv.place.get(y); if (Math.abs(c) > 1e-9) return c; }
+      for (const s of lv.cols) { const c = compareKeys(s.key(x), s.key(y), s.dir); if (c) return c; }
+    }
+    return compareKeys(x.b.first_seen_at, y.b.first_seen_at, 'asc') || compareKeys(x.b.id, y.b.id, 'asc');
+  });
 
   const total = rows.length;
   const pageSize = full ? Math.min(Number(p.limit) || 50000, 50000) : Math.min(200, Math.max(1, Number(p.pageSize) || 50));
@@ -348,7 +416,7 @@ export async function searchStats(userId, searchId) {
     s.qualified++;
     if (b.score >= 75) s.highPotential++;
     if (b.has_website === 0) s.noWebsite++;
-    if (b.site_condition === 'outdated' || b.site_condition === 'unreachable') s.outdated++;
+    if (b.site_condition === 'outdated') s.outdated++; // an address that does not load is not counted: it is usually a stale listing
     if (b.site_condition === 'needs_work') s.needsWork++;
     if (b.social_count === 0) s.noSocial++;
     if (b.phone != null || b.email != null) s.contactable++;
@@ -373,7 +441,9 @@ export async function businessDetail(userId, id) {
     const r = await C.results(userId, s.id).peek(id);
     if (r) searches.push({ id: s.id, name: s.name, createdAt: s.created_at, qualified: r.qualified == null ? null : Boolean(r.qualified), rejectReason: r.reject_reason ?? null });
   }
+  const activity = activitySignals(b);
   return {
+    activity, approach: approachFor(b, activity), reviewsCheckedAt: b.reviews_checked_at ?? null,
     id: b.id, provider: b.provider, providerId: b.provider_id, name: b.name, category: b.category, industry: b.industry_label, types: b.types,
     address: b.address, city: b.city, region: b.region, postalCode: b.postal_code, countryCode: b.country_code, foundNear: b.found_near, lat: b.lat, lng: b.lng,
     phone: b.phone, phoneE164: b.phone_e164, email: b.email, emailSource: b.email_source, website: b.website, websiteDomain: b.website_domain, mapsUrl: b.maps_url,

@@ -223,9 +223,17 @@ test('search → qualify → CRM → outreach → export, isolated per account',
   assert.ok(quiet.score < 45, `no website, no reviews, no phone must not score well, got ${quiet.score}`);
   assert.equal(bright.reviewCount, 146, 'a duplicate listing does not overwrite the original');
 
+  // summary-strip filters: "no website" and "outdated or broken" widen each other, the rest narrow
+  const names = async (qs) => (await c.get(`/businesses?searchId=${search.id}&qualified=yes&${qs}`)).data.rows.map((r) => r.name).sort();
+  const noSite = rows.filter((r) => !r.hasWebsite).map((r) => r.name).sort();
+  assert.ok(noSite.includes('Popular Dental Lab') && noSite.includes('Quiet Tooth Clinic'));
+  assert.deepEqual(await names('conditions=no_website'), noSite);
+  assert.deepEqual(await names('conditions=no_website&conditions=outdated&conditions=unreachable'), [...noSite, 'Bright Smile Dental'].sort());
+  assert.deepEqual(await names('conditions=no_website&conditions=outdated&conditions=unreachable&minScore=75'), rows.filter((r) => r.score >= 75 && (!r.hasWebsite || r.siteCondition === 'outdated')).map((r) => r.name).sort());
+
   // detail: reasons, change tracking, outreach built from findings
   const detail = (await c.get(`/businesses/${bright.id}`)).data;
-  assert.equal(detail.business.scoreDetail.breakdown.length, 6);
+  assert.equal(detail.business.scoreDetail.breakdown.length, 7);
   assert.equal(detail.business.changes.length, 0);
   assert.match(detail.outreach.messages.cold_email.body, /isn’t set up for phones/);
   assert.match(detail.outreach.messages.cold_email.body, /I came across Bright Smile Dental in Leeds/);
@@ -250,16 +258,53 @@ test('search → qualify → CRM → outreach → export, isolated per account',
   assert.deepEqual((await c.post('/leads', { businessIds: [bright.id] })).data, { created: 0, existing: 1 });
   const leadId = (await c.get(`/businesses/${bright.id}`)).data.lead.id;
   assert.equal((await c.patch(`/leads/${leadId}`, { status: 'nonsense' })).status, 400);
-  await c.patch(`/leads/${leadId}`, { status: 'qualified', dealValue: 2500, followUpDate: '2030-01-15' });
+  assert.equal((await c.patch(`/leads/${leadId}`, { status: 'qualified' })).status, 400, 'Qualified is no longer a stage');
+  await c.patch(`/leads/${leadId}`, { dealValue: 2500, followUpDate: '2030-01-15' });
   await c.post(`/leads/${leadId}/notes`, { content: 'Owner is Sam. Prefers email.' });
   const lead = (await c.post(`/leads/${leadId}/contact`, { channel: 'email', summary: 'Sent cold email' })).data.lead;
-  assert.equal(lead.status, 'contacted', 'first contact moves a qualified lead to Contacted');
+  assert.equal(lead.status, 'contacted', 'first contact moves a new lead to Contacted');
   assert.equal(lead.dealValue, 2500);
   assert.ok(lead.activity.length >= 6);
   await c.post('/businesses/tags', { ids: [bright.id], add: ['call first'] });
   const saved = (await c.get('/businesses?scope=saved&tags=call%20first')).data;
   assert.equal(saved.total, 1);
+  const uncontacted = (await c.get('/businesses?scope=saved&contacted=no')).data;
+  assert.deepEqual(uncontacted.rows.map((r) => r.id), [popular.id], 'contacted leads can be hidden');
+  assert.deepEqual((await c.get('/businesses?scope=saved&contacted=yes')).data.rows.map((r) => r.id), [bright.id]);
   const board = (await c.get('/leads/pipeline')).data.columns;
+  assert.ok(!board.some((col) => col.id === 'qualified'), 'the board has no Qualified column');
+  // every lead on the board carries when it entered each stage, and the time zone of the business
+  const card = (columns, id) => columns.flatMap((col) => col.leads).find((l) => l.leadId === id);
+  const moved = card(board, leadId), untouched = card(board, popular.id);
+  assert.deepEqual(moved.statusLog.map((e) => e.status), ['new', 'contacted']);
+  assert.equal(moved.statusAt, moved.statusLog[1].at, 'the time on the card is when the lead entered its current stage');
+  assert.ok(moved.statusLog[0].at <= moved.statusAt);
+  assert.equal(moved.timeZone, 'Europe/London');
+  assert.deepEqual(untouched.statusLog.map((e) => e.status), ['new']);
+  assert.equal(untouched.statusAt, untouched.createdAt, 'a lead that never moved shows when it was saved');
+  await c.post(`/leads/${leadId}/notes`, { content: 'Second note' });
+  assert.equal(card((await c.get('/leads/pipeline')).data.columns, leadId).statusAt, moved.statusAt, 'a note does not move the status time');
+  await c.patch(`/leads/${leadId}`, { status: 'replied' });
+  const after = card((await c.get('/leads/pipeline')).data.columns, leadId);
+  assert.deepEqual(after.statusLog.map((e) => e.status), ['new', 'contacted', 'replied']);
+  assert.ok(after.statusAt >= moved.statusAt && after.statusAt === after.statusLog[2].at);
+  // a lead saved before the log existed gets it rebuilt from its activity, once
+  const uid = (await c.get('/auth/me')).data.user.id;
+  await C.leads(uid).update(leadId, { status_log: null });
+  const rebuilt = card((await c.get('/leads/pipeline')).data.columns, leadId);
+  assert.deepEqual(rebuilt.statusLog, after.statusLog, 'same stages and times as the log that was kept');
+  assert.deepEqual(JSON.parse((await C.leads(uid).get(leadId)).status_log), after.statusLog, 'and it is stored, so it is not rebuilt again');
+  await c.patch(`/leads/${leadId}`, { status: 'contacted' });
+
+  // tracking: a search can be set to repeat, and its re-runs point back at it
+  assert.equal((await c.put(`/searches/${search.id}/schedule`, { every: 'weekly' })).data.schedule.every, 'weekly');
+  assert.equal((await c.get(`/searches/${search.id}`)).data.search.schedule.every, 'weekly');
+  assert.equal((await c.put(`/searches/${search.id}/schedule`, { every: 'sometimes' })).status, 400);
+  await c.put(`/searches/${search.id}/schedule`, { every: null });
+  assert.equal((await c.get(`/searches/${search.id}`)).data.search.schedule, null);
+  assert.ok(Array.isArray((await c.get('/events')).data.events));
+  const approach = (await c.get(`/businesses/${bright.id}`)).data.business.approach;
+  assert.ok(approach.channel && approach.bestTime.text, 'each lead comes with a suggested channel and time');
   assert.equal(board.find((col) => col.id === 'contacted').value, 2500);
 
   // exports
@@ -272,7 +317,7 @@ test('search → qualify → CRM → outreach → export, isolated per account',
   assert.match(csv.data, /Bright Smile Dental/);
   const json = await c.post('/exports', { format: 'json', scope: 'saved' });
   assert.equal(json.data.count, 2);
-  assert.ok(json.data.leads[0].scoreBreakdown.length === 6);
+  assert.ok(json.data.leads[0].scoreBreakdown.length === 7);
   const xlsx = await c.post('/exports', { format: 'xlsx', scope: 'saved' });
   assert.equal(xlsx.status, 200);
   assert.match(xlsx.headers.get('content-type'), /spreadsheetml/);
@@ -340,6 +385,18 @@ test('the result limit is shared fairly: the first area cannot use it all up', a
   assert.deepEqual(done.tasks.map((t) => t.status), ['done', 'done', 'done'], 'no area is skipped');
   const per = (await c.get(`/businesses?searchId=${done.id}&pageSize=100`)).data.rows.reduce((m, r) => ({ ...m, [r.name.slice(0, 3)]: (m[r.name.slice(0, 3)] || 0) + 1 }), {});
   assert.deepEqual(per, { 'Aaa': 10, 'Bbb': 10, 'Ccc': 10 });
+
+  // The dashboard's "Contact these first" filter: businesses found by any of several searches.
+  const options = (await c.get('/dashboard')).data.searchOptions;
+  assert.equal(options[0].id, done.id, 'newest search first');
+  const count = async (qs) => (await c.get(`/businesses?pageSize=1&${qs}`)).data.total;
+  let older = null, olderOnly = 0; // an earlier search of this account that found something
+  for (const o of options.slice(1)) { olderOnly = await count(`searchIds=${o.id}`); if (olderOnly) { older = o; break; } }
+  const [all, oneOnly, both] = [await count(''), await count(`searchIds=${done.id}`), await count(`searchIds=${done.id},${older.id}`)];
+  assert.equal(oneOnly, 30);
+  assert.ok(olderOnly < all, 'one search narrows the list');
+  assert.ok(both > oneOnly && both <= oneOnly + olderOnly && both <= all, 'several searches are combined, each business once');
+  assert.equal(await count(`searchIds=${done.id},no-such-search`), 30, 'an unknown search adds nothing');
 });
 
 test('sharing a search sends an independent copy to another account', async () => {

@@ -77,3 +77,34 @@ export function reviewLinkFrom(href) {
   }
   return null;
 }
+
+// ---------- marketing and tracking tags ----------
+// Scripts a business pays for or set up on purpose. `ads` means money is being spent on advertising;
+// `analytics` means someone is watching the numbers; `tools` are lead-capture add-ons.
+const MARKETING_TAGS = [
+  ['ads', 'Google Ads', /googleadservices\.com|googlesyndication\.com\/pagead|google\.com\/pagead|['"]AW-\d{6,}/i],
+  ['ads', 'Meta Pixel', /connect\.facebook\.net\/[^"'\s]*\/fbevents\.js|\bfbq\s*\(\s*['"]init['"]/i],
+  ['ads', 'TikTok Pixel', /analytics\.tiktok\.com|\bttq\.load\s*\(/i],
+  ['ads', 'LinkedIn Insight Tag', /snap\.licdn\.com|_linkedin_partner_id/i],
+  ['ads', 'Microsoft Ads', /bat\.bing\.com/i],
+  ['ads', 'Pinterest Tag', /s\.pinimg\.com\/ct\/|\bpintrk\s*\(/i],
+  ['ads', 'Call tracking', /cdn\.callrail\.com|calltrk|calltrackingmetrics\.com|whatconverts\.com/i],
+  ['analytics', 'Google Tag Manager', /googletagmanager\.com\/gtm\.js|['"]GTM-[A-Z0-9]{4,}/i],
+  ['analytics', 'Google Analytics', /googletagmanager\.com\/gtag\/js|google-analytics\.com\/(analytics|ga)\.js|['"]G-[A-Z0-9]{6,}['"]|['"]UA-\d{4,}-\d+['"]/i],
+  ['analytics', 'Microsoft Clarity', /clarity\.ms\/tag/i],
+  ['analytics', 'Hotjar', /static\.hotjar\.com|\bhjid\s*:/i],
+  ['tools', 'Live chat', /embed\.tawk\.to|widget\.intercom\.io|js\.driftt\.com|code\.tidio\.co|client\.crisp\.chat|cdn\.livechatinc\.com|widget\.podium\.com|js\.hs-scripts\.com/i],
+  ['tools', 'Email marketing', /chimpstatic\.com|list-manage\.com|static\.klaviyo\.com|constantcontact\.com|cdn\.mailerlite\.com/i],
+  ['tools', 'Online booking', /calendly\.com|squareup\.com\/appointments|acuityscheduling\.com|booksy\.com|fresha\.com|housecallpro\.com|jobber\.com|servicetitan/i],
+];
+
+/**
+ * Marketing tags present in a page's source: { ads: [...], analytics: [...], tools: [...] }.
+ * Tags loaded only through a tag manager are not in the source and cannot be seen here.
+ */
+export function detectMarketing(html) {
+  const src = String(html || '').slice(0, 1500000);
+  const out = { ads: [], analytics: [], tools: [] };
+  for (const [group, label, re] of MARKETING_TAGS) if (re.test(src) && !out[group].includes(label)) out[group].push(label);
+  return out;
+}

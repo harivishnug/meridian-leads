@@ -130,7 +130,8 @@ export function Pop({ trigger, children, right, wide, className = '', fixed }) {
       const up = r.bottom > window.innerHeight - 260 && r.top > 260;
       setAt({
         position: 'fixed', ...(up ? { top: 'auto', bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
-        ...(right ? { left: 'auto', right: window.innerWidth - r.right } : { left: r.left }),
+        // opens to the left when it would otherwise run off the right edge of the window
+        ...(right || r.left + (wide ? 330 : 230) > window.innerWidth ? { left: 'auto', right: window.innerWidth - r.right } : { left: r.left }),
       });
     }
     setOpen((o) => !o);

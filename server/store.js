@@ -6,13 +6,17 @@
 // That keeps Firestore reads proportional to data size rather than to page views, and lets the table
 // filters/sorting in businesses.js stay plain JavaScript.
 //
-// Consequence: run ONE server instance (the cache is per process). Entries older than CACHE_TTL_MS are
-// re-read as a safety net, but concurrent writers on several instances are not supported.
+// Consequence: run ONE server instance (the cache is per process). Entries older than CACHE_TTL_MS
+// (CACHE_TTL_MINUTES, six hours unless set) are re-read as a safety net, but concurrent writers on several
+// instances are not supported. Every refresh costs one read per document, so a short interval is expensive.
 //
 // Two backends implement the same small interface: 'firestore' (production) and 'memory' (tests, trials).
+// A third mode, 'hybrid', routes search data to a local file and the rest to Firestore (see localstore.js).
 import crypto from 'node:crypto';
-import { STORE, FIREBASE } from './config.js';
+import path from 'node:path';
+import { STORE, FIREBASE, DATA_DIR, CACHE_TTL_MINUTES } from './config.js';
 import { firebaseApp, explainFirebaseError } from './firebase.js';
+import { sqliteBackend, hybridBackend } from './localstore.js';
 
 export const now = () => new Date().toISOString();
 export const parse = (text, fallback = null) => {
@@ -40,7 +44,7 @@ function strip(v) {
 }
 
 // ---------- memory backend ----------
-function memoryBackend() {
+export function memoryBackend() {
   const docs = new Map();
   const clone = (d) => structuredClone(d);
   const parentOf = (path) => path.slice(0, path.lastIndexOf('/'));
@@ -126,7 +130,8 @@ async function firestoreBackend() {
       if (limit) q = q.limit(limit);
       return (await q.get()).docs.map((d) => ({ id: d.id, ...d.data() }));
     },
-    async delTree(path) { await db.recursiveDelete(ref(path)); },
+    // `path` is a document (and everything under it) or, with an odd number of segments, a whole collection.
+    async delTree(path) { await db.recursiveDelete(path.split('/').length % 2 ? db.collection(path) : ref(path)); },
     async commit(ops) {
       for (let i = 0; i < ops.length; i += 400) {
         const batch = db.batch();
@@ -143,15 +148,31 @@ async function firestoreBackend() {
 }
 
 if (STORE === 'memory' && process.env.NODE_ENV !== 'test') console.warn('[store] STORE=memory: all data lives in RAM and is lost when the server stops. Use it for trials only.');
-const backend = STORE === 'memory' ? memoryBackend() : await firestoreBackend().catch((err) => { throw new Error(explainFirebaseError(err)); });
+const cloudBackend = () => firestoreBackend().catch((err) => { throw new Error(explainFirebaseError(err)); });
+// `npm run test:hybrid` runs the whole suite through the hybrid router, with RAM standing in for both stores.
+const testHybrid = STORE === 'memory' && process.env.NODE_ENV === 'test' && process.env.MERIDIAN_TEST_STORE === 'hybrid';
+const backend = testHybrid ? hybridBackend({ local: await sqliteBackend(':memory:'), cloud: memoryBackend() })
+  : STORE === 'memory' ? memoryBackend()
+  : STORE === 'hybrid' ? hybridBackend({
+    local: await sqliteBackend(path.join(DATA_DIR, 'local-store.db')), cloud: await cloudBackend(),
+    onWarn: (message) => console.warn(JSON.stringify({ t: now(), level: 'warn', scope: 'store', message })),
+  })
+  : await cloudBackend();
 export const backendName = backend.name;
 export const projectId = FIREBASE.projectId;
 
 /** Resolves when the database answers; rejects with a readable message otherwise. */
 export const ready = () => backend.ping().catch((err) => { throw new Error(explainFirebaseError(err)); });
 
+// Sharing across machines, in hybrid mode: a delivery is sent up to the cloud and fetched by the recipient's server.
+// In the other modes every document is already in one place, so both do nothing.
+/** Copy these local documents to the cloud as they are now. */
+export const pushToCloud = async (paths) => (backend.push ? backend.push(paths) : 0);
+/** Fetch searches shared with this account since the last look. Resolves to how many arrived. */
+export const pullShared = async (userId) => (backend.pullShared ? backend.pullShared(userId) : 0);
+
 // ---------- collections ----------
-const CACHE_TTL_MS = 15 * 60e3;
+const CACHE_TTL_MS = CACHE_TTL_MINUTES * 60e3;
 const MAX_CACHES = 300;
 const freeze = (o) => Object.freeze(o);
 const cols = new Map();
@@ -300,6 +321,8 @@ export const C = {
   searchUsage: (uid) => col(`${U(uid)}/search_usage`),
   logs: (uid) => col(`${U(uid)}/logs`),
   systemLogs: () => col('system_logs'),
+  events: (uid) => col(`${U(uid)}/events`),                     // changes worth acting on (see watch.js)
+  schedules: () => col('schedules'),                           // doc id = `${uid}_${searchId}`: searches that re-run on their own
   activeSearches: () => col('active_searches'),
   siteCache: () => col('site_cache'),
   geocodeCache: () => col('geocode_cache'),

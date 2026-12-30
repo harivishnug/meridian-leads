@@ -12,12 +12,14 @@
     "build": "vite build",
     "start": "NODE_ENV=production node server/index.js",
     "test": "NODE_ENV=test REQUIRE_LOGIN=true ALLOW_PRIVATE_HOSTS=true node --test --test-reporter=spec \"server/tests/*.test.js\"",
+    "test:hybrid": "MERIDIAN_TEST_STORE=hybrid npm test",
     "migrate": "node scripts/migrate-sqlite-to-firestore.js"
   },
   "dependencies": {
     "@duckdb/node-api": "^2.0.1-r.1",
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",
     "@fontsource-variable/source-sans-3": "^5.3.2",
+    "@photostructure/tz-lookup": "^11.8.0",
     "cheerio": "^1.2.0",
     "compression": "^1.8.2",
     "country-state-city": "^3.2.1",
