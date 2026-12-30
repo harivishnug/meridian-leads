@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronRight, Circle, ListChecks, ListFilter, Search, SearchCheck, X } from 'lucide-react';
 import { api } from '../api.js';
+import { useApp } from '../App.jsx';
 import { LeadDrawer } from '../components/LeadDetail.jsx';
 import { ChangeList } from '../components/Changes.jsx';
 import { ClassBadge, ConditionBadge, Empty, ErrorNote, Graticule, Loading, Pop, SearchStatus, Spinner, fmtMoney, fmtNum, timeAgo, useLoad } from '../ui.jsx';
@@ -110,6 +111,7 @@ export default function Dashboard() {
   );
   const choose = (ids) => { setPick(ids); writePick(ids); };
   const guide = useSetupGuide();
+  const canSearch = useApp().searchEnabled; // off on the hosted copy, where leads come from shared searches
   if (error) return <div className="page"><ErrorNote error={error} retry={reload} /></div>;
   if (loading && !data) return <div className="page"><Loading /></div>;
   const t = data.totals, s = data.setup;
@@ -117,9 +119,9 @@ export default function Dashboard() {
     { done: s.anySourceReady, label: 'A data source is switched on', hint: 'Overture Maps works without a key.', to: '/sources', cta: 'Data sources' },
     { done: s.ratingsReady, label: 'Add a free key for Google ratings and reviews', hint: 'Optional. SerpApi or Serper, no card needed.', to: '/sources', cta: 'Add key' },
     { done: s.senderSet, label: 'Add your name and studio for outreach drafts', hint: 'Used to sign generated messages.', to: '/settings', cta: 'Settings' },
-    { done: t.searches > 0, label: 'Run your first search', hint: 'Pick a country, an area and an industry.', to: '/search/new', cta: 'New search' },
-    { done: t.savedLeads > 0, label: 'Save a lead to your pipeline', hint: 'From any search result.', to: t.searches ? '/searches' : '/search/new', cta: 'Find leads' },
-  ];
+    canSearch && { done: t.searches > 0, label: 'Run your first search', hint: 'Pick a country, an area and an industry.', to: '/search/new', cta: 'New search' },
+    { done: t.savedLeads > 0, label: 'Save a lead to your pipeline', hint: 'From any search result.', to: !canSearch ? '/shared' : t.searches ? '/searches' : '/search/new', cta: 'Find leads' },
+  ].filter(Boolean);
   const setupOpen = steps.some((x) => !x.done && x.label !== steps[1].label);
   const doneCount = steps.filter((x) => x.done).length;
   const pipeStages = data.pipeline.filter((p) => p.count > 0);
@@ -127,10 +129,11 @@ export default function Dashboard() {
   const hp = t.highPotential;
   const plural = (n, one, many) => (n === 1 ? one : many);
   const headline = hp > 0 ? `${fmtNum(hp)} ${plural(hp, 'prospect is', 'prospects are')} worth contacting now.`
-    : t.businesses > 0 ? 'No prospect scores 75 or higher yet.' : 'Run a search to find your first prospects.';
+    : t.businesses > 0 ? 'No prospect scores 75 or higher yet.' : canSearch ? 'Run a search to find your first prospects.' : 'Open a shared search to find your first prospects.';
   const sub = t.businesses > 0
     ? `Scored from ${fmtNum(t.websitesAnalyzed)} analyzed ${plural(t.websitesAnalyzed, 'website', 'websites')} across ${fmtNum(t.searches)} ${plural(t.searches, 'search', 'searches')}. A score of 75 or more means the site has problems worth fixing.`
-    : 'Pick a country, an area and an industry. Every business found gets its website checked and scored.';
+    : canSearch ? 'Pick a country, an area and an industry. Every business found gets its website checked and scored.'
+    : 'Searches other people send you are listed under Shared, with every business already checked and scored.';
   const prospects = pickKey ? narrowed.data?.rows : data.topProspects;
   const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric' });
   const mon = (iso) => new Date(iso).toLocaleDateString('en-GB', { month: 'short' });
@@ -139,7 +142,7 @@ export default function Dashboard() {
     <div className="page dash">
       <div className="page-head">
         <div><h1>Dashboard</h1></div>
-        <Link className="btn primary" to="/search/new"><SearchCheck />New search</Link>
+        {canSearch && <Link className="btn primary" to="/search/new"><SearchCheck />New search</Link>}
       </div>
       <div className="stack loose">
         <section className="dash-brief" aria-label="Summary">
@@ -203,12 +206,12 @@ export default function Dashboard() {
                 ))}
               </ol>
             ) : pickKey ? <Empty title="No unsaved prospects scoring 60 or more here" action={<button className="btn" onClick={() => choose([])}>Show all searches</button>}>{picked.length === 1 ? 'This search has none left to contact.' : 'These searches have none left to contact.'}</Empty>
-            : <Empty title={t.businesses ? 'No unsaved prospects scoring 60 or more' : 'No prospects yet'} action={<Link className="btn" to="/search/new">Start a search</Link>}>{t.businesses ? 'Run another search, or loosen the filters.' : 'Run a search to see your strongest prospects here.'}</Empty>}
+            : <Empty title={t.businesses ? 'No unsaved prospects scoring 60 or more' : 'No prospects yet'} action={canSearch ? <Link className="btn" to="/search/new">Start a search</Link> : <Link className="btn" to="/shared">Open shared searches</Link>}>{!canSearch ? 'Prospects from searches shared with you appear here.' : t.businesses ? 'Run another search, or loosen the filters.' : 'Run a search to see your strongest prospects here.'}</Empty>}
           </div>
 
           <div className="stack loose">
             <div className="panel">
-              <div className="panel-head"><h2>What changed</h2><Link to="/searches" className="small">Set a search to repeat</Link></div>
+              <div className="panel-head"><h2>What changed</h2>{canSearch && <Link to="/searches" className="small">Set a search to repeat</Link>}</div>
               {data.changes?.length ? <ChangeList events={data.changes.slice(0, 6)} onOpen={setOpenId} />
                 : <div className="panel-body muted">Nothing yet. When a search runs again, websites that went down, review jumps and new businesses are listed here.</div>}
             </div>
@@ -249,7 +252,7 @@ export default function Dashboard() {
         </div>
 
         <div className="panel">
-          <div className="panel-head"><h2>Recent searches</h2><Link to="/searches" className="small">Search history</Link></div>
+          <div className="panel-head"><h2>Recent searches</h2>{canSearch ? <Link to="/searches" className="small">Search history</Link> : <Link to="/shared" className="small">Shared</Link>}</div>
           {data.recentSearches.length ? (
             <div className="table-wrap"><table className="t">
               <thead><tr><th>Search</th><th>Status</th><th className="num">Discovered</th><th className="num">Qualified</th><th className="num">High potential</th><th>Run</th></tr></thead>
@@ -258,7 +261,8 @@ export default function Dashboard() {
                   <td className="num">{fmtNum(r.stats.discovered)}</td><td className="num">{fmtNum(r.stats.qualified || 0)}</td><td className="num">{fmtNum(r.stats.highPotential || 0)}</td><td className="nowrap">{timeAgo(r.createdAt)}</td></tr>
               ))}</tbody>
             </table></div>
-          ) : <Empty title="No searches yet" action={<Link className="btn primary" to="/search/new">Build your first search</Link>}>Choose where to look and what kind of business you want, set your filters, and run it.</Empty>}
+          ) : canSearch ? <Empty title="No searches yet" action={<Link className="btn primary" to="/search/new">Build your first search</Link>}>Choose where to look and what kind of business you want, set your filters, and run it.</Empty>
+            : <Empty title="No searches yet" action={<Link className="btn primary" to="/shared">Open shared searches</Link>}>Searches that other people share with you appear here.</Empty>}
         </div>
       </div>
       <LeadDrawer businessId={openId} onClose={() => setOpenId(null)} onChanged={() => { reload(true); narrowed.reload(true); }} />

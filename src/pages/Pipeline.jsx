@@ -143,7 +143,7 @@ export default function Pipeline() {
         <div><h1>Pipeline</h1><p>Drag a lead to another column, or use the menu on its card, to change its status. {total > 0 && <>Open pipeline value: <b className="num">{fmtMoney(open, currency)}</b>.</>}</p></div>
         <Link className="btn" to="/leads">View as table</Link>
       </div>
-      {!total ? <div className="panel"><Empty title="Your pipeline is empty" action={<Link className="btn primary" to="/search/new">Start a search</Link>}>Save leads from a search and they appear here under “New”.</Empty></div> : (
+      {!total ? <div className="panel"><Empty title="Your pipeline is empty" action={app.searchEnabled ? <Link className="btn primary" to="/search/new">Start a search</Link> : <Link className="btn primary" to="/shared">Open shared searches</Link>}>Save leads from a search and they appear here under “New”.</Empty></div> : (
         <>
         <div className="board-search" role="search">
           <div className="input-icon board-search-box">

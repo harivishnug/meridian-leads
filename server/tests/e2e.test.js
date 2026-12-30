@@ -175,6 +175,7 @@ test('accounts: Firebase tokens, first sign-in, closed registration and the CSRF
   const me = await client('a@example.test').get('/auth/me');
   assert.equal(me.status, 200);
   assert.equal(me.data.loginRequired, true);
+  assert.equal(me.data.searchEnabled, true, 'searching is only switched off on the hosted copy');
   assert.equal(me.data.user.email, 'a@example.test');
   assert.equal(me.data.user.id, 'uid_a_example_test');
   assert.ok(await C.users().get('uid_a_example_test'), 'the first sign-in creates the profile document');

@@ -3,7 +3,7 @@ import helmet from 'helmet';
 import compression from 'compression';
 import path from 'node:path';
 import fs from 'node:fs';
-import { PORT, HOST, ROOT, IS_PROD, IS_TEST, COOKIE_SECURE, REQUIRE_LOGIN, FIREBASE } from './config.js';
+import { PORT, HOST, ROOT, IS_PROD, IS_TEST, SERVERLESS, COOKIE_SECURE, REQUIRE_LOGIN, FIREBASE } from './config.js';
 import { api } from './routes.js';
 import { log, flushUsage } from './log.js';
 import { markInterrupted } from './pipeline.js';
@@ -60,7 +60,9 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: status >= 500 && !err.code ? 'Something went wrong on the server. The error was logged.' : err.message, code: err.code || undefined });
 });
 
-if (!IS_TEST) {
+// On Vercel the app is called once per request (api/index.js): nothing listens, repeating searches are not started,
+// and a fresh start does not mark searches interrupted, because fresh starts happen all the time there.
+if (!IS_TEST && !SERVERLESS) {
   try {
     await ready(); // fail fast, with a readable reason, when Firebase is not set up
     await markInterrupted();

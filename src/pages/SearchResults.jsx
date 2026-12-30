@@ -67,7 +67,7 @@ export default function SearchResults() {
     api.get('/events', { searchId, limit: 100 }).then((r) => setChanges(r.events), () => {});
   }, [searchId, isRerun, bump, search?.status]);
 
-  if (error && !search) return <div className="page"><ErrorNote error={error} retry={load} /><p style={{ marginTop: 12 }}><Link to="/searches">Back to search history</Link></p></div>;
+  if (error && !search) return <div className="page"><ErrorNote error={error} retry={load} /><p style={{ marginTop: 12 }}>{app.searchEnabled ? <Link to="/searches">Back to search history</Link> : <Link to="/shared">Back to shared searches</Link>}</p></div>;
   if (!search) return <div className="page"><Loading /></div>;
 
   const st = search.stats, pr = search.progress || {};
@@ -75,7 +75,7 @@ export default function SearchResults() {
   const rename = async () => { const name = await ui.prompt({ title: 'Rename search', label: 'Name', initial: search.name, action: 'Rename' }); if (name) act(() => api.patch(`/searches/${searchId}`, { name }), 'Renamed'); };
   const remove = async () => {
     if (!(await ui.confirm({ title: 'Delete this search?', body: 'The search and its result list are removed. Businesses it found stay in your database, and saved leads are not affected.', action: 'Delete search', danger: true }))) return;
-    if (await ui.attempt(() => api.del(`/searches/${searchId}`), 'Search deleted')) navigate('/searches');
+    if (await ui.attempt(() => api.del(`/searches/${searchId}`), 'Search deleted')) navigate(app.searchEnabled ? '/searches' : '/shared');
   };
   const rerun = () => ui.attempt(() => api.post(`/searches/${searchId}/rerun`)).then((r) => r && navigate(`/searches/${r.id}`));
   const sched = search.schedule;
@@ -100,9 +100,9 @@ export default function SearchResults() {
         </div>
         <div className="row wrap">
           {active && <button className="btn danger" onClick={() => act(() => api.post(`/searches/${searchId}/cancel`), 'Cancelling: work in progress is saved')}><CircleStop />Cancel search</button>}
-          {search.resumable && <button className="btn primary" onClick={() => act(() => api.post(`/searches/${searchId}/resume`), 'Search resumed')}><Play />Resume</button>}
-          {!active && <button className="btn" onClick={rerun}><RefreshCw />Run again</button>}
-          {!active && (
+          {app.searchEnabled && search.resumable && <button className="btn primary" onClick={() => act(() => api.post(`/searches/${searchId}/resume`), 'Search resumed')}><Play />Resume</button>}
+          {app.searchEnabled && !active && <button className="btn" onClick={rerun}><RefreshCw />Run again</button>}
+          {app.searchEnabled && !active && (
             <Pop right fixed trigger={({ toggle }) => <button className="btn" onClick={toggle}><Repeat />{sched ? `Repeats ${REPEAT.find(([id]) => id === sched.every)?.[1].toLowerCase()}` : 'Repeat'}</button>}>
               {(close) => (
                 <>
@@ -112,7 +112,7 @@ export default function SearchResults() {
               )}
             </Pop>
           )}
-          <button className="btn" onClick={() => navigate('/search/new', { state: { config: { ...search.config, name: '' } } })}><SlidersHorizontal />Edit filters as new search</button>
+          {app.searchEnabled && <button className="btn" onClick={() => navigate('/search/new', { state: { config: { ...search.config, name: '' } } })}><SlidersHorizontal />Edit filters as new search</button>}
           {app.loginRequired && !active && <button className="btn" onClick={() => setSharing(true)}><Share2 />Share</button>}
           <ExportMenu label="Export qualified" disabled={!st.qualified} onExport={(format) => exportLeads(ui, { format, scope: 'search_qualified', searchId })} />
           {!active && <button className="btn ghost icon" onClick={remove} aria-label="Delete search"><Trash2 /></button>}

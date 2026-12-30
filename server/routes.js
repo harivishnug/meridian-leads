@@ -12,7 +12,7 @@ import { queryBusinesses, businessDetail, setTags, allTags, getSettings, saveSet
 import * as crm from './crm.js';
 import { generateOutreach } from './outreach.js';
 import { buildExport, listExports, SCOPES } from './exporter.js';
-import { REQUIRE_LOGIN } from './config.js';
+import { REQUIRE_LOGIN, SEARCH_ENABLED } from './config.js';
 import * as sharing from './sharing.js';
 
 export const api = Router();
@@ -28,7 +28,7 @@ api.get('/health', (req, res) => res.json({ ok: true, time: now(), searchesRunni
 // as a Bearer header. There are no passwords, sessions or cookies on this server.
 api.get('/auth/me', h(async (req, res) => {
   const user = REQUIRE_LOGIN && !auth.bearerToken(req) ? null : await auth.currentUser(req);
-  res.json({ user, loginRequired: REQUIRE_LOGIN, registrationOpen: await auth.registrationOpen(), firebase: auth.webConfig() });
+  res.json({ user, loginRequired: REQUIRE_LOGIN, registrationOpen: await auth.registrationOpen(), firebase: auth.webConfig(), searchEnabled: SEARCH_ENABLED });
 }));
 
 api.use(auth.requireAuth, auth.csrfGuard);
@@ -55,6 +55,11 @@ api.put('/providers/:id', h(async (req, res) => { await saveProviderConfig(req.u
 api.post('/providers/:id/validate', h(async (req, res) => { const result = await validateProvider(req.user.id, req.params.id); res.json({ result, providers: await listProviders(req.user.id) }); }));
 
 // ---------- searches ----------
+// Where searching is switched off (the copy hosted on Vercel), nothing may start, resume, repeat or schedule one.
+// Reading, renaming, sharing and deleting searches still work: that is how shared results are viewed.
+const searching = (req, res, next) => (SEARCH_ENABLED ? next() : next(bad('Searches are switched off on this hosted copy. Run them on your own machine and share the results here.', 403)));
+api.post(['/searches', '/searches/preview', '/searches/estimate', '/searches/:id/resume', '/searches/:id/rerun'], searching);
+api.put('/searches/:id/schedule', searching);
 api.post('/searches/preview', h(async (req, res) => res.json(await pipeline.previewSearch(req.user.id, req.body?.config))));
 api.post('/searches/estimate', h(async (req, res) => res.json(await pipeline.estimateSearch(req.user.id, req.body?.config))));
 api.post('/searches', h(async (req, res) => res.json({ id: await pipeline.startSearch(req.user.id, req.body?.config) })));

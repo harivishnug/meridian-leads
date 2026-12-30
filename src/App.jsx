@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { ArrowRight, Bookmark, ChartNoAxesColumn, CircleAlert, CircleCheck, Database, Download, Eye, EyeOff, Gauge, Globe, History, KanbanSquare, LayoutDashboard, LoaderCircle, Lock, LogOut, Mail, SearchCheck, ShieldCheck, Target, User, Settings as SettingsIcon, SlidersHorizontal, Users } from 'lucide-react';
+import { ArrowRight, Bookmark, ChartNoAxesColumn, CircleAlert, CircleCheck, Database, Download, Eye, EyeOff, Gauge, Globe, History, KanbanSquare, LayoutDashboard, LoaderCircle, Lock, LogOut, Mail, SearchCheck, Share2, ShieldCheck, Target, User, Settings as SettingsIcon, SlidersHorizontal, Users } from 'lucide-react';
 import { api } from './api.js';
 import { authMessage, firebaseUser, initFirebase, sendReset, signIn, signInWithGoogle, signOutUser, signUp } from './firebase.js';
 import { Field, Graticule, Loading, useUI } from './ui.jsx';
@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard.jsx';
 import NewSearch from './pages/NewSearch.jsx';
 import SearchResults from './pages/SearchResults.jsx';
 import SearchHistory from './pages/SearchHistory.jsx';
+import Shared from './pages/Shared.jsx';
 import SavedLeads from './pages/SavedLeads.jsx';
 import LeadPage from './pages/LeadPage.jsx';
 import Pipeline from './pages/Pipeline.jsx';
@@ -29,9 +30,12 @@ export const Logo = ({ size = 26 }) => (
 const NAV = [
   { group: 'Prospecting', items: [
     { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-    { to: '/search/new', label: 'New search', icon: SearchCheck },
-    { to: '/searches', label: 'Search history', icon: History },
-    { to: '/presets', label: 'Saved presets', icon: Bookmark },
+    // `search: true` pages run or set up searches. They are left out where the server has searching switched off
+    // (the copy hosted on Vercel): switched off, not removed.
+    { to: '/search/new', label: 'New search', icon: SearchCheck, search: true },
+    { to: '/searches', label: 'Search history', icon: History, search: true },
+    { to: '/shared', label: 'Shared', icon: Share2 },
+    { to: '/presets', label: 'Saved presets', icon: Bookmark, search: true },
   ] },
   { group: 'Leads', items: [
     { to: '/leads', label: 'Saved leads', icon: Users },
@@ -85,8 +89,8 @@ export default function App() {
   const ctx = useMemo(() => {
     const labels = new Map();
     taxonomy.forEach((c) => { labels.set(c.id, c.label); c.subs.forEach((s) => labels.set(s.id, s.label)); });
-    return { user: auth.user, loginRequired: auth.loginRequired, providers, reloadProviders, taxonomy, industryLabel: (id) => labels.get(id) || id, settings, reloadSettings, setSettings };
-  }, [auth.user, auth.loginRequired, providers, reloadProviders, taxonomy, settings, reloadSettings]);
+    return { user: auth.user, loginRequired: auth.loginRequired, searchEnabled: auth.searchEnabled !== false, providers, reloadProviders, taxonomy, industryLabel: (id) => labels.get(id) || id, settings, reloadSettings, setSettings };
+  }, [auth.user, auth.loginRequired, auth.searchEnabled, providers, reloadProviders, taxonomy, settings, reloadSettings]);
 
   if (auth.loading) return <Loading />;
   if (!auth.user) return <AuthScreen registrationOpen={auth.registrationOpen} notice={auth.notice} onDone={loadAuth} />;
@@ -105,7 +109,7 @@ export default function App() {
             {NAV.map((g) => (
               <div key={g.group} style={{ display: 'contents' }}>
                 <div className="nav-group">{g.group}</div>
-                {g.items.map((it) => <NavLink key={it.to} to={it.to} end={it.end} title={it.label} className={({ isActive }) => (isActive ? 'active' : '')}><it.icon /><span>{it.label}</span></NavLink>)}
+                {g.items.filter((it) => ctx.searchEnabled || !it.search).map((it) => <NavLink key={it.to} to={it.to} end={it.end} title={it.label} className={({ isActive }) => (isActive ? 'active' : '')}><it.icon /><span>{it.label}</span></NavLink>)}
               </div>
             ))}
           </nav>
@@ -127,13 +131,14 @@ export default function App() {
           <ScrollTop />
           <Routes>
             <Route path="/" element={<Dashboard />} />
-            <Route path="/search/new" element={<NewSearch />} />
-            <Route path="/searches" element={<SearchHistory />} />
+            <Route path="/search/new" element={ctx.searchEnabled ? <NewSearch /> : <Navigate to="/shared" replace />} />
+            <Route path="/searches" element={ctx.searchEnabled ? <SearchHistory /> : <Navigate to="/shared" replace />} />
+            <Route path="/shared" element={<Shared />} />
             <Route path="/searches/:id" element={<SearchResults />} />
             <Route path="/leads" element={<SavedLeads />} />
             <Route path="/leads/:id" element={<LeadPage />} />
             <Route path="/pipeline" element={<Pipeline />} />
-            <Route path="/presets" element={<Presets />} />
+            <Route path="/presets" element={ctx.searchEnabled ? <Presets /> : <Navigate to="/shared" replace />} />
             <Route path="/exports" element={<Exports />} />
             <Route path="/sources" element={<DataSources />} />
             <Route path="/usage" element={<Usage />} />

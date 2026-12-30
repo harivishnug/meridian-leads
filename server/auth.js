@@ -91,7 +91,12 @@ export async function currentUser(req) {
   const token = bearerToken(req);
   if (!token) return null;
   let decoded;
-  try { decoded = await verifyToken(token); } catch { return null; }
+  try { decoded = await verifyToken(token); } catch (err) {
+    // Say why on the server's own output. A token can simply be stale, but a set-up fault (wrong project, a missing
+    // module) lands here too, and without this line it looks like "signing in does nothing".
+    if (process.env.NODE_ENV !== 'test') console.warn(JSON.stringify({ t: now(), level: 'warn', scope: 'auth', message: `Sign-in token rejected (${err?.code || err?.name || 'error'}): ${String(err?.message || err).slice(0, 300)}` }));
+    return null;
+  }
   if (!decoded?.uid) return null;
   return ensureUser(decoded);
 }

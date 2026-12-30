@@ -1,0 +1,15 @@
+# The Vercel CLI uploads everything in this folder except what is listed here. It does not read .gitignore,
+# so every private or local-only path must be named in both files.
+node_modules
+dist
+data
+.env
+.env.*
+!.env.example
+*.log
+*service-account*.json
+*-firebase-adminsdk-*.json
+agency-site
+concepts
+.claude
+.DS_Store

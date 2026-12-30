@@ -57,6 +57,25 @@ docker run -d -p 127.0.0.1:8787:8787 -v meridian-data:/data \
 The port is published to this machine only. To expose it on a network, add `-e REQUIRE_LOGIN=true` plus the `FIREBASE_WEB_API_KEY` / `FIREBASE_APP_ID` values, publish the port normally, put it behind HTTPS (a reverse proxy such as Caddy or nginx) and set `COOKIE_SECURE=true`.
 Your data is in Firestore, so the volume only caches the DuckDB extension. Back up by exporting Firestore (`gcloud firestore export`) or scheduling managed backups, and **keep `APP_SECRET` safe**: provider API keys are stored encrypted with it, and without it they must be entered again.
 
+### Hosting on Vercel
+
+Use this for a copy that other people open to see searches you shared with them. It is not a good home for running searches.
+
+```bash
+vercel link                  # once: create or pick the Vercel project
+bash scripts/vercel-env.sh   # once: copy the Firebase settings, the service-account key and APP_SECRET from this machine
+vercel deploy --prod
+```
+
+`vercel.json` builds the web app, serves it as static files and runs the API as one function (`api/index.js`). On Vercel sign-in is always on, HTTPS protections are on, and the database is Firestore (`STORE` defaults to it; `hybrid` needs a disk). Add the Vercel address under Authentication → Settings → Authorized domains in the Firebase console, or "Continue with Google" is refused there.
+
+`package.json` pins `jose` (used by `jwks-rsa`, a part of `firebase-admin`) to version 5 through `overrides`. Version 6 can only be loaded with a Node feature that Vercel switches off, and without the pin every sign-in token is rejected there.
+
+What is different from a server that stays running:
+
+- **Searching is switched off.** A search keeps working after the request that started it has been answered, and Vercel stops a function at that point. So on Vercel the New search, Search history and Saved presets pages are left out of the menu, the server refuses to start, resume, repeat or schedule a search, and people land on the **Shared** page: the searches sent to them, with who sent each one. Run searches on your own machine and share them. Nothing is removed; `SEARCH_ENABLED` decides it.
+- **More Firestore reads.** The in-memory cache lives only as long as a function instance, and each fresh instance reads the collections it needs again (one read per document). The reads count against the same Firebase project as your own machine.
+
 ## Firebase setup
 
 About five minutes, all in the [Firebase console](https://console.firebase.google.com). The free Spark plan is enough for personal use.
@@ -105,7 +124,7 @@ Copy `.env.example` to `.env`. Every variable is optional in development.
 | `DATA_DIR` | `./data` | Local files: the DuckDB extension cache, a generated secret if `APP_SECRET` is unset and, with `STORE=hybrid`, the search data (`local-store.db`). Keep it on a disk that persists. |
 | `APP_SECRET` | generated | Encrypts provider API keys (AES-256-GCM) before they are stored in Firestore. **Set this in production.** If it changes, stored keys must be entered again. |
 | `CONTACT_EMAIL` | none | Sent in the User-Agent to OpenStreetMap services, as their usage policy asks. |
-| `REQUIRE_LOGIN` | `false` | Off: one local workspace (`users/local`), no accounts, server bound to `127.0.0.1`. On: Firebase Authentication accounts, each with its own data. |
+| `REQUIRE_LOGIN` | `false` | Off: one local workspace (`users/local`), no accounts, server bound to `127.0.0.1`. On: Firebase Authentication accounts, each with its own data. Always on when hosted on Vercel. |
 | `HOST` | `127.0.0.1` (`0.0.0.0` with login) | Network interface to listen on. |
 | `ALLOW_REGISTRATION` | `true` | With `REQUIRE_LOGIN=true`: set to `false` once your accounts exist so new Firebase accounts are refused here. The first account can always be created. |
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS: turns on HSTS and upgrade-insecure-requests. |
@@ -113,6 +132,7 @@ Copy `.env.example` to `.env`. Every variable is optional in development.
 | `GOOGLE_APPLICATION_CREDENTIALS` | none | Path to the service-account key file. Or use `FIREBASE_SERVICE_ACCOUNT_JSON` (the JSON or its base64) for containers. On Google Cloud, Application Default Credentials work with neither. |
 | `FIREBASE_WEB_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_AUTH_DOMAIN` | none | The web app's Firebase settings, handed to the browser for sign-in. Only with `REQUIRE_LOGIN=true`. Auth domain defaults to `<project>.firebaseapp.com`. |
 | `STORE` | `firestore` | `hybrid` keeps search data in a local file and only accounts, settings, the pipeline and shared searches in Firestore (see [How the data is stored](#how-the-data-is-stored)). `memory` keeps everything in RAM (trials and tests only). |
+| `SEARCH_ENABLED` | `true` (`false` on Vercel) | `false` switches the search pages off and refuses to start, resume, repeat or schedule searches. Shared searches can still be opened. |
 | `CACHE_TTL_MINUTES` | `360` | How long a collection read from Firestore is served from memory before it is read again. Each refresh costs one read per document. |
 | `OVERPASS_ENDPOINTS` | public servers | Comma-separated Overpass API URLs. Point this at your own instance for heavy use. |
 | `PAGESPEED_API_KEY` | none | Optional alternative to entering the key in the app. A key saved in the app wins. |
