@@ -3,6 +3,7 @@ import { LEAD_STATUSES, statusLabel, leadStatus } from '../shared/constants.js';
 import { getSettings } from './businesses.js';
 import { timeZoneOf } from './geo.js';
 import { log } from './log.js';
+import { stampLeads } from './sync.js';
 
 // A lead is stored at users/{uid}/leads/{businessId}: its id IS the business id, so a business can only be saved once
 // (the create call below fails for an existing lead, which replaces the old UNIQUE(user_id, business_id) index).
@@ -12,10 +13,30 @@ const VALID = new Set(LEAD_STATUSES.map((s) => s.id));
 const act = (userId, leadId, type, content, meta = null, at = now()) =>
   C.activity(userId, leadId).set(newId(), { type, content, meta: meta ? JSON.stringify(meta) : null, created_at: at });
 
+// Another server process may have saved a lead or received a business since this one last looked (see sync.js).
+// So before saying "not found", the one document is read straight from the database.
+const known = async (col, id) => (await col.get(id)) || (await col.fetch(id));
+
 const ownLead = async (userId, leadId) => {
-  const lead = await C.leads(userId).get(String(leadId));
+  const lead = await known(C.leads(userId), String(leadId));
   if (!lead) throw bad('Lead not found.', 404);
   return { ...lead, status: leadStatus(lead.status) };
+};
+
+// Every change to a lead is followed by one stamp on the account, which is how other server processes learn of it
+// (see sync.js). `changed` is called once a change has been written; `stamped` wraps the functions the routes
+// call, so a bulk edit of fifty leads stamps once, and so does an edit that fails part of the way through.
+const dirty = new Map(); // uid -> ids of the leads removed since the last stamp
+const changed = (userId, removedId) => {
+  const removed = dirty.get(userId) || [];
+  if (removedId) removed.push(removedId);
+  dirty.set(userId, removed);
+};
+const stamped = (fn) => async (userId, ...rest) => {
+  try { return await fn(userId, ...rest); } finally {
+    const removed = dirty.get(userId);
+    if (removed) { dirty.delete(userId); await stampLeads(userId, removed); }
+  }
 };
 
 // ---------- status log ----------
@@ -67,18 +88,21 @@ function fillStatusLogs(userId, leads) {
 }
 
 /** Save businesses as leads. Already-saved businesses are left untouched (no duplicates). */
-export async function saveLeads(userId, businessIds, { source = 'search', searchId = null } = {}) {
+async function saveLeads(userId, businessIds, { source = 'search', searchId = null } = {}) {
   const t = now();
   const currency = (await getSettings(userId)).defaults.currency || 'USD';
-  const businesses = await C.businesses(userId).byId();
+  const businesses = C.businesses(userId), leads = C.leads(userId);
   let created = 0, existing = 0;
   for (const id of businessIds) {
-    if (!businesses.has(id)) continue;
-    const ok = await C.leads(userId).create(id, {
+    if (!(await known(businesses, id))) continue;
+    const ok = await leads.create(id, {
       business_id: id, status: 'new', deal_value: null, currency, follow_up_date: null, source, source_search_id: searchId,
       drafts: '{}', created_at: t, updated_at: t, last_contacted_at: null, status_log: JSON.stringify([{ status: 'new', at: t }]),
     });
-    if (ok) { created++; await act(userId, id, 'created', searchId ? 'Saved from a search' : 'Saved', null, t); } else existing++;
+    if (ok) { created++; changed(userId); await act(userId, id, 'created', searchId ? 'Saved from a search' : 'Saved', null, t); } else {
+      existing++;
+      await known(leads, id); // it exists in the database: if another process saved it, this one now has it too
+    }
   }
   return { created, existing };
 }
@@ -86,13 +110,14 @@ export async function saveLeads(userId, businessIds, { source = 'search', search
 async function leadForBusiness(userId, businessId, searchId = null) {
   let lead = await C.leads(userId).get(businessId);
   if (!lead) {
-    if (!(await saveLeads(userId, [businessId], { searchId })).created) throw bad('Business not found.', 404);
+    await saveLeads(userId, [businessId], { searchId });
     lead = await C.leads(userId).get(businessId);
+    if (!lead) throw bad('Business not found.', 404);
   }
   return lead;
 }
 
-export async function updateLead(userId, leadId, patch) {
+async function updateLead(userId, leadId, patch) {
   const lead = await ownLead(userId, leadId);
   const set = {}, t = now();
   if (patch.status !== undefined && patch.status !== lead.status) {
@@ -112,54 +137,61 @@ export async function updateLead(userId, leadId, patch) {
     if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) throw bad('Follow-up date must be a date.');
     if (d !== lead.follow_up_date) { set.follow_up_date = d; await act(userId, leadId, 'follow_up', d ? `Follow-up set for ${d}` : 'Follow-up date cleared'); }
   }
-  if (Object.keys(set).length) await C.leads(userId).update(leadId, { ...set, updated_at: t });
+  if (Object.keys(set).length) { await C.leads(userId).update(leadId, { ...set, updated_at: t }); changed(userId); }
   return leadDetail(userId, leadId);
 }
 
 /** Inline status edits from tables: saves the business as a lead first if it is not one yet. */
-export async function setStatus(userId, businessIds, status, searchId = null) {
+async function setStatus(userId, businessIds, status, searchId = null) {
   if (!VALID.has(status)) throw bad('Unknown lead status.');
   let n = 0;
   for (const id of businessIds) { const lead = await leadForBusiness(userId, id, searchId); await updateLead(userId, lead.id, { status }); n++; }
   return n;
 }
 
-export async function addNote(userId, leadId, content) {
+async function addNote(userId, leadId, content) {
   await ownLead(userId, leadId);
   const text = String(content || '').trim();
   if (!text) throw bad('Write a note first.');
   await act(userId, leadId, 'note', text.slice(0, 5000));
   await C.leads(userId).update(leadId, { updated_at: now() });
+  changed(userId);
   return leadDetail(userId, leadId);
 }
 
 /** Record that the user contacted the lead themselves. Nothing is sent by the app. */
-export async function logContact(userId, leadId, { channel, summary }) {
+async function logContact(userId, leadId, { channel, summary }) {
   const lead = await ownLead(userId, leadId);
   const t = now();
   await act(userId, leadId, 'contact', String(summary || '').trim().slice(0, 5000) || `Contacted by ${channel}`, { channel });
   await C.leads(userId).update(leadId, { last_contacted_at: t, updated_at: t });
+  changed(userId);
   if (lead.status === 'new') return updateLead(userId, leadId, { status: 'contacted' });
   return leadDetail(userId, leadId);
 }
 
-export async function saveDraft(userId, leadId, kind, text) {
+async function saveDraft(userId, leadId, kind, text) {
   const lead = await ownLead(userId, leadId);
   const drafts = parse(lead.drafts, {});
   if (text == null) delete drafts[kind]; else drafts[kind] = text;
   await C.leads(userId).update(leadId, { drafts: JSON.stringify(drafts), updated_at: now() });
+  changed(userId);
 }
 
-export async function removeLeads(userId, businessIds) {
+async function removeLeads(userId, businessIds) {
   let n = 0;
   for (const id of businessIds) {
     if (!(await C.leads(userId).get(id))) continue;
     await C.leads(userId).del(id);
+    changed(userId, id);
     await C.activity(userId, id).delAll(); // the lead's history goes with it
     n++;
   }
   return n;
 }
+
+const [saveLeadsS, updateLeadS, setStatusS, addNoteS, logContactS, saveDraftS, removeLeadsS] = [saveLeads, updateLead, setStatus, addNote, logContact, saveDraft, removeLeads].map(stamped);
+export { saveLeadsS as saveLeads, updateLeadS as updateLead, setStatusS as setStatus, addNoteS as addNote, logContactS as logContact, saveDraftS as saveDraft, removeLeadsS as removeLeads };
 
 export async function leadDetail(userId, leadId) {
   const l = await ownLead(userId, leadId);

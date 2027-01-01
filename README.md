@@ -75,6 +75,7 @@ What is different from a server that stays running:
 
 - **Searching is switched off.** A search keeps working after the request that started it has been answered, and Vercel stops a function at that point. So on Vercel the New search, Search history and Saved presets pages are left out of the menu, the server refuses to start, resume, repeat or schedule a search, and people land on the **Shared** page: the searches sent to them, with who sent each one. Run searches on your own machine and share them. Nothing is removed; `SEARCH_ENABLED` decides it.
 - **More Firestore reads.** The in-memory cache lives only as long as a function instance, and each fresh instance reads the collections it needs again (one read per document). The reads count against the same Firebase project as your own machine.
+- **Several copies of the server.** Vercel runs a few function instances at once, each with its own in-memory cache, next to the server on your own machine. Leads and shared searches are kept in step between them (`server/sync.js`): every request there starts with one small read of the account's profile, and a lead saved or changed by one copy is read again by the others. Tags, settings and a renamed or deleted search reach the other copies when their cache ages out.
 
 ## Firebase setup
 

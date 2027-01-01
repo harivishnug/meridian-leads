@@ -14,6 +14,7 @@ import { generateOutreach } from './outreach.js';
 import { buildExport, listExports, SCOPES } from './exporter.js';
 import { REQUIRE_LOGIN, SEARCH_ENABLED } from './config.js';
 import * as sharing from './sharing.js';
+import { syncAccount } from './sync.js';
 
 export const api = Router();
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -32,6 +33,8 @@ api.get('/auth/me', h(async (req, res) => {
 }));
 
 api.use(auth.requireAuth, auth.csrfGuard);
+// Another server process may have changed this account's leads or delivered a shared search to it (see sync.js).
+api.use(h(async (req, res, next) => { await syncAccount(req.user.id); next(); }));
 
 api.patch('/auth/profile', h(async (req, res) => {
   res.json({ user: await auth.updateProfile(req.user.id, { name: req.body?.name }) });
@@ -63,7 +66,7 @@ api.put('/searches/:id/schedule', searching);
 api.post('/searches/preview', h(async (req, res) => res.json(await pipeline.previewSearch(req.user.id, req.body?.config))));
 api.post('/searches/estimate', h(async (req, res) => res.json(await pipeline.estimateSearch(req.user.id, req.body?.config))));
 api.post('/searches', h(async (req, res) => res.json({ id: await pipeline.startSearch(req.user.id, req.body?.config) })));
-api.get('/searches', h(async (req, res) => { await sharing.syncInbox(req.user.id); res.json({ searches: await pipeline.listSearches(req.user.id) }); }));
+api.get('/searches', h(async (req, res) => res.json({ searches: await pipeline.listSearches(req.user.id) })));
 api.get('/searches/compare', h(async (req, res) => res.json(await pipeline.compareSearches(req.user.id, String(req.query.a), String(req.query.b)))));
 api.get('/searches/:id', h(async (req, res) => res.json({ search: await pipeline.getSearch(req.user.id, req.params.id) })));
 api.post('/searches/:id/cancel', h(async (req, res) => { await pipeline.cancelSearch(req.user.id, req.params.id); res.json({ ok: true }); }));
@@ -214,7 +217,6 @@ api.get('/logs', h(async (req, res) => {
 // ---------- dashboard ----------
 api.get('/dashboard', h(async (req, res) => {
   const uid = req.user.id;
-  await sharing.syncInbox(uid);
   const [businesses, storedLeads, searches, providers, settings] = await Promise.all([C.businesses(uid).all(), C.leads(uid).all(), C.searches(uid).all(), listProviders(uid), getSettings(uid)]);
   const leads = storedLeads.map((l) => ({ ...l, status: leadStatus(l.status) }));
   const byId = new Map(businesses.map((b) => [b.id, b]));

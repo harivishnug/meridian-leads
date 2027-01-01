@@ -427,7 +427,8 @@ export async function searchStats(userId, searchId) {
 
 /** Full detail for the lead panel: business, analysis, score reasoning, history. */
 export async function businessDetail(userId, id) {
-  const row = await C.businesses(userId).get(id);
+  // A business this process has not heard of may have been delivered by another one (see sync.js): read that one.
+  const row = (await C.businesses(userId).get(id)) || (await C.businesses(userId).fetch(id));
   if (!row) return null;
   const lead = await C.leads(userId).get(id);
   const b = hydrate({ ...row, lead_id: lead?.id ?? null });

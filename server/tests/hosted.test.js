@@ -30,7 +30,7 @@ const client = (email) => {
     const res = await fetch(base + path, { method, headers: { 'X-Requested-With': 'meridian', 'Content-Type': 'application/json', ...(email ? { Authorization: `Bearer test:${email}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, data: await res.json().catch(() => ({})) };
   };
-  return { get: (p) => call('GET', p), post: (p, b = {}) => call('POST', p, b), put: (p, b = {}) => call('PUT', p, b) };
+  return { get: (p) => call('GET', p), post: (p, b = {}) => call('POST', p, b), put: (p, b = {}) => call('PUT', p, b), patch: (p, b = {}) => call('PATCH', p, b) };
 };
 
 test('hosted on Vercel: sign-in is always on and searching is switched off', async () => {
@@ -72,4 +72,53 @@ test('hosted on Vercel: sign-in is always on and searching is switched off', asy
   // The sender sees who it went to.
   const mine = (await sender.get('/searches')).data.searches.find((s) => s.id === 's1');
   assert.deepEqual(mine.sharedWith.map((p) => p.email), ['friend@example.test']);
+});
+
+// Vercel runs several copies of the server at once, and each keeps its own copy of an account's leads in memory.
+// A second copy is stood in for here by putting this process's cached leads back to how they were before a change
+// that did reach the database.
+test('hosted on Vercel: leads saved, changed or removed by another copy of the server are picked up', async () => {
+  const friend = client('friend@example.test');
+  const fid = (await friend.get('/auth/me')).data.user.id;
+  const sid = (await friend.get('/searches')).data.searches[0].id;
+  const row = async () => (await friend.get(`/businesses?searchId=${sid}`)).data.rows[0];
+  const bid = (await row()).id;
+  const cached = async () => C.leads(fid).byId();
+
+  // Saved by another copy, and this one has had no reason to look again: the status change still goes through.
+  assert.equal((await friend.post('/leads/status', { businessIds: [bid], status: 'contacted', searchId: sid })).status, 200);
+  assert.equal((await row()).lead.status, 'contacted');
+  (await cached()).delete(bid);
+  const again = await friend.post('/leads/status', { businessIds: [bid], status: 'replied', searchId: sid });
+  assert.equal(again.status, 200, `a lead this copy had not heard of: ${again.data.error}`);
+  assert.equal((await row()).lead.status, 'replied');
+  (await cached()).delete(bid);
+  assert.equal((await friend.patch(`/leads/${bid}`, { dealValue: 900 })).status, 200, 'the same for the lead page');
+  (await cached()).delete(bid);
+  assert.equal((await friend.post('/leads', { businessIds: [bid], searchId: sid })).data.existing, 1, 'and saving it again does not duplicate it');
+
+  // Changed by another copy: the next page this copy serves shows the change.
+  const old = (await cached()).get(bid);
+  assert.equal((await friend.post('/leads/status', { businessIds: [bid], status: 'won', searchId: sid })).status, 200);
+  (await cached()).set(bid, old);
+  assert.equal((await row()).lead.status, 'won', 'a status set elsewhere is shown');
+  assert.equal((await friend.get('/leads/pipeline')).data.columns.find((c) => c.id === 'won').count, 1);
+
+  // Removed by another copy: it leaves this copy's list too, and can be saved again afterwards.
+  const kept = (await cached()).get(bid);
+  assert.equal((await friend.post('/leads/remove', { businessIds: [bid] })).data.removed, 1);
+  (await cached()).set(bid, kept);
+  assert.equal((await row()).lead, null, 'a lead removed elsewhere is gone here');
+  assert.deepEqual((await friend.post('/leads', { businessIds: [bid], searchId: sid })).data, { created: 1, existing: 0 });
+  (await cached()).delete(bid);
+  assert.equal((await row()).lead.status, 'new', 'saved again after a removal, it is listed again');
+
+  // A business delivered by another copy can be opened and saved without this copy having listed searches since.
+  const biz = (await C.businesses(fid).byId()).get(bid);
+  (await C.businesses(fid).byId()).delete(bid);
+  assert.equal((await friend.get(`/businesses/${bid}`)).status, 200);
+  (await C.businesses(fid).byId()).delete(bid);
+  (await cached()).delete(bid);
+  assert.equal((await friend.post('/leads/status', { businessIds: [bid], status: 'contacted' })).status, 200);
+  assert.equal((await C.businesses(fid).get(bid)).name, biz.name);
 });

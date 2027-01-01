@@ -6,9 +6,11 @@
 // That keeps Firestore reads proportional to data size rather than to page views, and lets the table
 // filters/sorting in businesses.js stay plain JavaScript.
 //
-// Consequence: run ONE server instance (the cache is per process). Entries older than CACHE_TTL_MS
-// (CACHE_TTL_MINUTES, six hours unless set) are re-read as a safety net, but concurrent writers on several
-// instances are not supported. Every refresh costs one read per document, so a short interval is expensive.
+// Consequence: the cache is per process, so one server instance is the normal case. Entries older than
+// CACHE_TTL_MS (CACHE_TTL_MINUTES, six hours unless set) are re-read as a safety net, and every refresh costs one
+// read per document, so a short interval is expensive. Where several processes do serve one account (the copy on
+// Vercel runs a few at once, and it shares the database with your own machine), sync.js keeps them in step for
+// shared searches and leads; other data written by one process reaches the others when their cache ages out.
 //
 // Two backends implement the same small interface: 'firestore' (production) and 'memory' (tests, trials).
 // A third mode, 'hybrid', routes search data to a local file and the rest to Firestore (see localstore.js).
@@ -181,6 +183,7 @@ class Col {
   constructor(path, cached) {
     this.path = path; this.cached = cached;
     this.map = null; this.loadedAt = 0; this.loading = null; this.pending = []; this.inflight = 0; this.touched = Date.now();
+    this.writing = new Map(); this.watching = new Set(); // ids being written now, and the lists kept for absorb()
   }
 
   // -- cache plumbing --
@@ -203,10 +206,47 @@ class Col {
     if (this.map) fn(this.map);
     if (this.loading) this.pending.push(fn);
   }
-  async write(fn) { this.inflight++; try { return await fn(); } finally { this.inflight--; } }
+  begin(id) {
+    this.inflight++; this.writing.set(id, (this.writing.get(id) || 0) + 1);
+    for (const ids of this.watching) ids.add(id);
+  }
+  end(id) {
+    this.inflight--;
+    const n = this.writing.get(id) - 1;
+    if (n > 0) this.writing.set(id, n); else this.writing.delete(id);
+  }
+  async write(id, fn) { this.begin(id); try { return await fn(); } finally { this.end(id); } }
   clear() { this.map = null; this.pending = []; }
   /** Re-read from the database on the next read (once writes in flight have landed), as when the cache ages out. */
   expire() { this.loadedAt = 0; }
+  /** True while a copy of the collection is held in memory. */
+  get loaded() { return Boolean(this.map); }
+
+  // -- documents another server process wrote (see sync.js) --
+  /**
+   * One document read straight from the database and added to the cached copy. For the moment the cache says
+   * "no such document" and being wrong would fail the request: another process may have written it.
+   */
+  async fetch(id) {
+    const d = await backend.get(`${this.path}/${id}`);
+    if (!d) return null;
+    this.op((m) => { if (!m.has(id)) m.set(id, freeze({ id, ...d })); });
+    return (this.cached && this.map?.get(id)) || { id, ...d };
+  }
+  /** Start a list of the documents this process writes from now on. Hand it to absorb(), or to unwatch(). */
+  watch() { const ids = new Set(this.writing.keys()); this.watching.add(ids); return ids; }
+  unwatch(ids) { this.watching.delete(ids); }
+  /**
+   * Put documents just read from the database into the cached copy and drop the ids in `gone`. Documents this
+   * process wrote since watch() are left alone: its own copy of those is the newer one.
+   */
+  absorb(rows, gone, ids) {
+    this.unwatch(ids);
+    this.op((m) => {
+      for (const { id, ...d } of rows) if (!ids.has(id)) m.set(id, freeze({ id, ...d }));
+      for (const id of gone) if (!ids.has(id)) m.delete(id);
+    });
+  }
 
   // -- reads --
   /** Every document, as `{ id, ...fields }`. Cached collections are served from memory. */
@@ -234,25 +274,25 @@ class Col {
   async set(id, data) {
     const { id: _ignored, ...fields } = data;
     this.op((m) => m.set(id, freeze({ id, ...strip(fields) })));
-    await this.write(() => backend.set(`${this.path}/${id}`, fields));
+    await this.write(id, () => backend.set(`${this.path}/${id}`, fields));
   }
   /** Change some fields of an existing document. A missing document is left missing. */
   async update(id, fields) {
     this.op((m) => { const cur = m.get(id); if (cur) m.set(id, freeze({ ...cur, ...strip(fields) })); });
-    return this.write(() => backend.update(`${this.path}/${id}`, fields));
+    return this.write(id, () => backend.update(`${this.path}/${id}`, fields));
   }
   /** Create only if absent. Resolves true when created. */
   async create(id, data) {
     const { id: _ignored, ...fields } = data;
-    const ok = await this.write(() => backend.create(`${this.path}/${id}`, fields));
+    const ok = await this.write(id, () => backend.create(`${this.path}/${id}`, fields));
     if (ok) this.op((m) => m.set(id, freeze({ id, ...strip(fields) })));
     return ok;
   }
   /** Upsert with deep merge; supports `inc()` counters. Uncached collections only. */
-  async merge(id, data) { await this.write(() => backend.merge(`${this.path}/${id}`, data)); }
+  async merge(id, data) { await this.write(id, () => backend.merge(`${this.path}/${id}`, data)); }
   async del(id) {
     this.op((m) => m.delete(id));
-    await this.write(() => backend.del(`${this.path}/${id}`));
+    await this.write(id, () => backend.del(`${this.path}/${id}`));
   }
   /** Delete the whole collection (and anything below it). */
   async delAll() { this.clear(); await backend.delTree(this.path); }
@@ -281,8 +321,7 @@ export async function deleteTree(path) {
 /** Group many writes into chunked batches. Cache updates apply immediately on `commit()`. */
 export function batch() {
   const ops = [];
-  const touched = new Set();
-  const add = (c, o, cache) => { touched.add(c); ops.push({ ...o, path: `${c.path}/${o.id}`, cache, c }); return api; };
+  const add = (c, o, cache) => { ops.push({ ...o, path: `${c.path}/${o.id}`, cache, c }); return api; };
   const api = {
     set: (c, id, data) => { const { id: _i, ...fields } = data; return add(c, { op: 'set', id, data: fields }, (m) => m.set(id, freeze({ id, ...strip(fields) }))); },
     update: (c, id, fields) => add(c, { op: 'update', id, data: fields }, (m) => { const cur = m.get(id); if (cur) m.set(id, freeze({ ...cur, ...strip(fields) })); }),
@@ -290,9 +329,8 @@ export function batch() {
     get size() { return ops.length; },
     async commit() {
       if (!ops.length) return;
-      for (const o of ops) o.c.op(o.cache);
-      for (const c of touched) c.inflight++;
-      try { await backend.commit(ops.map(({ op, path, data }) => ({ op, path, data }))); } finally { for (const c of touched) c.inflight--; }
+      for (const o of ops) { o.c.op(o.cache); o.c.begin(o.id); }
+      try { await backend.commit(ops.map(({ op, path, data }) => ({ op, path, data }))); } finally { for (const o of ops) o.c.end(o.id); }
       ops.length = 0;
     },
   };
@@ -310,6 +348,7 @@ export const C = {
   changes: (uid, bid) => col(`${U(uid)}/businesses/${bid}/changes`),
   leads: (uid) => col(`${U(uid)}/leads`, { cache: true }),       // doc id = business id (one lead per business)
   activity: (uid, bid) => col(`${U(uid)}/leads/${bid}/activity`),
+  leadRemovals: (uid) => col(`${U(uid)}/lead_removals`),          // doc id = business id: when a lead was last removed (see sync.js)
   searches: (uid) => col(`${U(uid)}/searches`, { cache: true }),
   tasks: (uid, sid) => col(`${U(uid)}/searches/${sid}/tasks`, { cache: true }),
   results: (uid, sid) => col(`${U(uid)}/searches/${sid}/results`, { cache: true }), // doc id = business id
