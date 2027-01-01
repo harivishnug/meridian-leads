@@ -93,6 +93,10 @@ export const SITE_CONDITIONS = {
   good: 'In good shape',
 };
 
+// The dashboard's "Contact these first" list only shows businesses whose website state gives a reason to get in
+// touch. Sites in good shape, and sites not analyzed yet or that could not be analyzed, are left out.
+export const CONTACT_FIRST_CONDITIONS = ['none', 'social_only', 'unreachable', 'outdated', 'needs_work'];
+
 // Website weaknesses a search can require. `method` tells the user how the finding is produced.
 export const WEBSITE_CONDITIONS = [
   { id: 'outdated', label: 'Appears outdated', method: 'heuristic' },

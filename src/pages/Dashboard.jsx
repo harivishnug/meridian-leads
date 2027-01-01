@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronRight, Circle, ListChecks, ListFilter, Search, SearchCheck, X } from 'lucide-react';
 import { api } from '../api.js';
+import { CONTACT_FIRST_CONDITIONS } from '../../shared/constants.js';
 import { useApp } from '../App.jsx';
 import { LeadDrawer } from '../components/LeadDetail.jsx';
 import { ChangeList } from '../components/Changes.jsx';
@@ -106,7 +107,7 @@ export default function Dashboard() {
   const picked = pick.filter((id) => options.some((o) => o.id === id));
   const pickKey = picked.join(',');
   const narrowed = useLoad(
-    () => (pickKey ? api.get(`/businesses?saved=no&minScore=60&sort=score&dir=desc&pageSize=8&searchIds=${encodeURIComponent(pickKey)}`) : Promise.resolve(null)),
+    () => (pickKey ? api.get(`/businesses?saved=no&minScore=60&sort=score&dir=desc&pageSize=8&conditions=${CONTACT_FIRST_CONDITIONS.join(',')}&searchIds=${encodeURIComponent(pickKey)}`) : Promise.resolve(null)),
     [pickKey],
   );
   const choose = (ids) => { setPick(ids); writePick(ids); };

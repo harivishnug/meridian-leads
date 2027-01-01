@@ -4,7 +4,7 @@ import { log, flushUsage } from './log.js';
 import * as auth from './auth.js';
 import * as geo from './geo.js';
 import { TAXONOMY } from '../shared/taxonomy.js';
-import { normalizeConfig, DEFAULT_SETTINGS, LEAD_STATUSES, FREE_ALLOWANCE, leadStatus } from '../shared/constants.js';
+import { normalizeConfig, DEFAULT_SETTINGS, LEAD_STATUSES, FREE_ALLOWANCE, CONTACT_FIRST_CONDITIONS, leadStatus } from '../shared/constants.js';
 import { listProviders, saveProviderConfig, validateProvider, PROVIDERS } from './providers/index.js';
 import * as pipeline from './pipeline.js';
 import * as watch from './watch.js';
@@ -243,7 +243,7 @@ api.get('/dashboard', h(async (req, res) => {
     changes: await watch.listEvents(uid, { limit: 12 }),
     // Every search, name only, for the "Contact these first" filter.
     searchOptions: [...searches].sort((x, y) => (x.created_at < y.created_at ? 1 : -1)).map((x) => ({ id: x.id, name: x.name, createdAt: x.created_at })),
-    topProspects: (await queryBusinesses(uid, { saved: 'no', minScore: 60, sort: 'score', dir: 'desc', pageSize: 8 })).rows,
+    topProspects: (await queryBusinesses(uid, { saved: 'no', minScore: 60, conditions: CONTACT_FIRST_CONDITIONS, sort: 'score', dir: 'desc', pageSize: 8 })).rows,
     setup: {
       ratingsReady: providers.some((p) => p.can?.ratings && p.ready),
       anySourceReady: providers.some((p) => p.kind === 'search' && p.ready),

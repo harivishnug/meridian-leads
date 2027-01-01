@@ -224,6 +224,13 @@ test('search → qualify → CRM → outreach → export, isolated per account',
   assert.ok(quiet.score < 45, `no website, no reviews, no phone must not score well, got ${quiet.score}`);
   assert.equal(bright.reviewCount, 146, 'a duplicate listing does not overwrite the original');
 
+  // The dashboard's "Contact these first" list keeps to website states that give a reason to get in touch.
+  const first = (await c.get('/dashboard')).data.topProspects;
+  assert.ok(first.some((r) => r.name === 'Bright Smile Dental'), 'an outdated site is listed');
+  assert.ok(first.every((r) => ['none', 'social_only', 'unreachable', 'outdated', 'needs_work'].includes(r.siteCondition)), `only contactable website states, got ${first.map((r) => r.siteCondition)}`);
+  const strong = (await c.get('/businesses?saved=no&minScore=60&pageSize=200')).data.rows;
+  assert.deepEqual(first.map((r) => r.name).sort(), strong.filter((r) => !['good', 'blocked', 'pending', 'not_analyzed'].includes(r.siteCondition)).map((r) => r.name).sort().slice(0, 8));
+
   // summary-strip filters: "no website" and "outdated or broken" widen each other, the rest narrow
   const names = async (qs) => (await c.get(`/businesses?searchId=${search.id}&qualified=yes&${qs}`)).data.rows.map((r) => r.name).sort();
   const noSite = rows.filter((r) => !r.hasWebsite).map((r) => r.name).sort();
